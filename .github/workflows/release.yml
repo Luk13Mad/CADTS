@@ -1,0 +1,135 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify Clean Public Release Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify no proprietary or calibration files are tracked
+        run: |
+          if git ls-files | grep -E '(^|/)internal/proprietary/|(^|/)calibration/|engine_proprietary'; then
+            echo "ERROR: proprietary or calibration files must not be tracked in the public repository" >&2
+            exit 1
+          fi
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet and test Go packages
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.12"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Typecheck and build Angular frontend
+        run: |
+          npm --prefix web ci
+          ./web/node_modules/.bin/tsc --noEmit -p web/tsconfig.json
+          npm --prefix web run build
+
+  publish-image:
+    name: Build & Push Multi-Arch GHCR Image
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute lowercase GHCR image name
+        id: repo
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ${{ steps.repo.outputs.image }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.repo.outputs.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+  publish-binaries:
+    name: Build CLI Archives & Publish GitHub Release
+    needs: [verify, publish-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Cross-compile cadts CLI archives
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist/release
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            stage="dist/cadts_${TAG}_${GOOS}_${GOARCH}"
+            mkdir -p "$stage"
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -o "${stage}/cadts" ./cmd/cadts
+            tar -C dist -czf "dist/release/cadts_${TAG}_${GOOS}_${GOARCH}.tar.gz" "cadts_${TAG}_${GOOS}_${GOARCH}"
+          done
+          (cd dist/release && sha256sum *.tar.gz > SHA256SUMS.txt)
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            dist/release/*.tar.gz dist/release/SHA256SUMS.txt \
+            --title "CADTS ${GITHUB_REF_NAME}" \
+            --generate-notes
