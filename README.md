@@ -14,6 +14,20 @@ go run ./cmd/cadts
 
 Open [the workbench](http://127.0.0.1:8080). The command starts the API and a loopback Gaussian OLS reference provider. The workspace and fitted artifacts are stored under `.cadts-local/` by default. Set `-data` to use a different workspace. Stop the process before copying a workspace and keep its `state/` and `fits/` directories together.
 
+## Enterprise Walkthrough
+
+The recording below walks through the full **CADTS Enterprise** workflow running locally with the licensed `execution.Engine` active:
+
+![CADTS Enterprise Walkthrough](docs/assets/cadts-walkthrough.gif)
+
+1. **Load example:** Pick the 2-stage **Filtration and polishing** starter in the Twin sidebar and click **Load example**.
+2. **Save & compile:** Save the twin (`Revision 1`) and click **Compile and preview** to inspect the interactive process DAG and deterministic SHA-256 digest.
+3. **Dataset & provenance check:** Switch to **Training**, save the dataset snapshot, set bootstrap replicates (`100`), and click **Preview batch alignment** to review forwarded means vs. same-batch measurement fallbacks (`prepare_load.mass`, `prepare_load.volume`).
+4. **Train:** Click **Train new version** to run the initial fit and 100 bootstrap replicates in the background worker.
+5. **Configure scenario:** Click **Predict with this version**, load `scenario 1` (`standard` and `lower-pressure`), choose stage outputs, and set interval level `0.9`.
+6. **Inspect uncertainty:** Run the prediction to view `studentized-bootstrap/v1` pointwise intervals and right-side half-violins across stages (`g` and `L`).
+7. **Export & replay:** Review exact lower/mean/upper bounds in the table or click **Export CSV**.
+
 ## Execution engine
 
 CADTS separates the open orchestration platform (DAG compiler, deterministic transforms, manifest persistence, pruned mean execution, authorization, HTTP API/UI, and remote provider transport) from the statistical training and uncertainty engine behind the [`execution.Engine`](internal/execution/engine.go) interface.
