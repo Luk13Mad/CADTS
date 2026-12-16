@@ -18,6 +18,11 @@
         </span>
       }
       <span class="user">{{ session.User }}</span>
+      @if (hasHostedSession()) {
+        <button class="topbar-btn" (click)="signOut()" [disabled]="busy()">Sign out</button>
+      }
+    } @else if (authRequired()) {
+      <a class="topbar-btn" href="/auth/login">Sign in with OIDC</a>
     }
   </div>
 </header>

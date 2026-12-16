@@ -7,6 +7,7 @@ This directory mirrors the Go implementation in [internal/](../internal) for hum
 ```mermaid
 flowchart LR
     CMD["cmd/cadts\n(local|api|worker|reference-provider|migrate|import)"] --> CFG["internal/config"]
+    CMD --> AUTH["internal/auth"]
     CMD --> WB["internal/workbench"]
     CMD --> PG["internal/postgres"]
     CMD --> ST["internal/storage"]
@@ -15,6 +16,9 @@ flowchart LR
     CMD --> EX["internal/execution"]
     CMD --> PROC["internal/process"]
 
+    AUTH --> MOD
+    AUTH --> REM
+    PG --> AUTH
     PG --> WB
     PG --> APP
     PG --> EX
@@ -50,6 +54,7 @@ flowchart LR
 | Docs | Mirrored Package | Responsibility |
 | --- | --- | --- |
 | [application/](application/README.md) | [internal/application](../internal/application) | Project roles (`owner`, `creator`, `consumer`), authorization policies, membership validation, and `CompileTwin` |
+| [auth/](auth/README.md) | [internal/auth](../internal/auth) | Pure-stdlib OIDC PKCE login/reconsent, session/CSRF & Bearer JWT auth, AES-256-GCM grant storage, OBO `GrantSource`, and provider `JWTAuthorizer` |
 | [process/](process/README.md) | [internal/process](../internal/process) | `DAGSpec` schema, structural validation, topological sorting, catalog binding, SHA-256 plan digest |
 | [data/](data/README.md) | [internal/data](../internal/data) | Finite numeric `Batch` tables, batch-ID/column alignment, `Match`, and unit-checked `Dataset.Select` |
 | [model/](model/README.md) | [internal/model](../internal/model) | `Binding`, `FitHandle`, `Caller`, `*Provider` / `*Transport` interfaces, caller-bound adapters |

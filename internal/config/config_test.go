@@ -86,6 +86,10 @@ func TestProviderAliasesAndValidation(t *testing.T) {
 	if conns["alias"].Endpoint != "https://models.example.com" || tokens["alias"] != "tok" {
 		t.Fatalf("alias resolution failed: %+v %+v", conns, tokens)
 	}
+	meta, err := cfg.ResolveProviderMetadata()
+	if err != nil || meta.CanonicalIDs["alias"] != "primary" || meta.Namespaces["primary"] != "primary" {
+		t.Fatalf("unexpected provider metadata: %+v err=%v", meta, err)
+	}
 
 	// Cycle detection.
 	cfg.Providers["a"] = ProviderConfig{AliasOf: "b"}

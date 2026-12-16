@@ -593,6 +593,7 @@ func (m *memoryRepository) ReauthorizeJob(ctx context.Context, projectID, userID
 	}
 	job.Status, job.Phase, job.Error = queued, queued, ""
 	job.NextEligibleAt = time.Time{}
+	job.WaitingSince = time.Time{}
 	job.RetryCount = 0
 	m.data.Jobs[jobID] = job
 	return publicJob(job, false), nil
@@ -616,6 +617,7 @@ func (m *memoryRepository) RetryJob(ctx context.Context, projectID, userID, jobI
 	}
 	job.Status, job.Phase, job.Error = queued, queued, ""
 	job.NextEligibleAt = time.Time{}
+	job.WaitingSince = time.Time{}
 	job.RetryCount = 0
 	m.data.Jobs[jobID] = job
 	return publicJob(job, false), nil
@@ -832,6 +834,9 @@ func (m *memoryRepository) CompleteJob(ctx context.Context, job Job, outcome Job
 	case errors.Is(err, remote.ErrReauthorization):
 		current.Status, current.Phase = waiting, "authorization"
 		current.Error = remote.ErrReauthorization.Error()
+		if current.WaitingSince.IsZero() {
+			current.WaitingSince = time.Now().UTC()
+		}
 	case err != nil && !outcome.RetryAt.IsZero() && check == nil:
 		current.Status, current.Phase, current.Error = queued, "retrying", err.Error()
 		current.RetryCount++
@@ -860,6 +865,26 @@ func (m *memoryRepository) CompleteJob(ctx context.Context, job Job, outcome Job
 		}
 	}
 	return nil
+}
+
+func (m *memoryRepository) ExpireWaitingJobs(ctx context.Context, cutoff time.Time) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	expired := 0
+	for id, job := range m.data.Jobs {
+		if job.Status == waiting && !job.WaitingSince.IsZero() && job.WaitingSince.Before(cutoff) {
+			job.Status = failed
+			job.Phase = "expired"
+			job.Error = "authorization wait expired"
+			job.LeaseUntil = time.Time{}
+			m.data.Jobs[id] = job
+			expired++
+		}
+	}
+	return expired, nil
 }
 
 func (m *memoryRepository) ProjectExists(ctx context.Context, projectID string) (bool, error) {

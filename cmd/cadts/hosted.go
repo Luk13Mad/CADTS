@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Luk13Mad/cadts/internal/auth"
 	"github.com/Luk13Mad/cadts/internal/config"
 	"github.com/Luk13Mad/cadts/internal/postgres"
+	"github.com/Luk13Mad/cadts/internal/remote"
 	"github.com/Luk13Mad/cadts/internal/storage"
 )
 
@@ -62,4 +64,71 @@ func openHostedDeps(ctx context.Context, cfg config.Config, getenv func(string) 
 		return nil, nil, nil, err
 	}
 	return repo, s3Store, db, nil
+}
+
+func openHostedAuth(cfg config.Config, db *sql.DB) (*postgres.AuthStore, string, error) {
+	grantSecretPath := cfg.Identity.GrantSecretFile
+	if grantSecretPath == "" {
+		grantSecretPath = cfg.Identity.SessionSecretFile
+	}
+	secret, err := config.ResolveSecret("", grantSecretPath)
+	if err != nil {
+		return nil, "", fmt.Errorf("resolve grant/session secret: %w", err)
+	}
+	box, err := auth.NewSecretBox(secret)
+	if err != nil {
+		return nil, "", fmt.Errorf("init grant SecretBox: %w", err)
+	}
+	authStore, err := postgres.NewAuthStore(db, box)
+	if err != nil {
+		return nil, "", err
+	}
+	clientSecret, err := config.ResolveSecret(cfg.Identity.ClientSecret, cfg.Identity.ClientSecretFile)
+	if err != nil {
+		return nil, "", fmt.Errorf("resolve OIDC client secret: %w", err)
+	}
+	return authStore, clientSecret, nil
+}
+
+func buildHostedAuthenticator(cfg config.Config, authStore *postgres.AuthStore, clientSecret string) (*auth.OIDCAuthenticator, error) {
+	return auth.NewOIDCAuthenticator(auth.OIDCConfig{
+		IssuerURL:         cfg.Identity.IssuerURL,
+		ClientID:          cfg.Identity.ClientID,
+		ClientSecret:      clientSecret,
+		RedirectURL:       cfg.Identity.RedirectURL,
+		PublicOrigin:      cfg.Web.PublicOrigin,
+		APIAudience:       cfg.Identity.Audience,
+		TokenEndpoint:     cfg.Identity.TokenEndpoint,
+		AllowRefresh:      cfg.Identity.AllowRefresh,
+		AllowLoopbackHTTP: cfg.Identity.AllowLoopbackHTTP,
+		Sessions:          authStore,
+		Grants:            authStore,
+		Identities:        authStore,
+	})
+}
+
+func buildHostedTransport(cfg config.Config, connections map[string]remote.Connection, authStore *postgres.AuthStore, clientSecret string) remote.Transport {
+	jwks := &auth.JWKSClient{
+		IssuerURL:         cfg.Identity.IssuerURL,
+		AllowLoopbackHTTP: cfg.Identity.AllowLoopbackHTTP,
+	}
+	return remote.Transport{
+		Connections: connections,
+		Credentials: remote.TokenExchange{
+			Endpoint:          cfg.Identity.TokenEndpoint,
+			ClientID:          cfg.Identity.ClientID,
+			ClientSecret:      clientSecret,
+			AllowLoopbackHTTP: cfg.Identity.AllowLoopbackHTTP,
+			Grant: auth.GrantSource(
+				authStore,
+				jwks,
+				nil,
+				cfg.Identity.IssuerURL,
+				cfg.Identity.ClientID,
+				clientSecret,
+				cfg.Identity.TokenEndpoint,
+				nil,
+			),
+		},
+	}
 }

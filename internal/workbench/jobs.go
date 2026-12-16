@@ -34,6 +34,7 @@ type Runner struct {
 	LeaseTTL           time.Duration
 	HeartbeatInterval  time.Duration
 	PollInterval       time.Duration
+	ProviderNamespaces map[string]string
 }
 
 type connectionLimiter struct {
@@ -292,6 +293,17 @@ func (r Runner) train(ctx context.Context, job Job, caller model.Caller, transpo
 	if err != nil {
 		return nil, err
 	}
+	if len(r.ProviderNamespaces) > 0 {
+		ns := make(map[string]string)
+		for _, mapping := range job.Train.Mappings {
+			if configured, ok := r.ProviderNamespaces[mapping.Connection]; ok && configured != "" {
+				ns[mapping.Connection] = configured
+			}
+		}
+		if len(ns) > 0 {
+			manifest.Namespaces = ns
+		}
+	}
 	return &Version{
 		ID: job.ID, ProjectID: job.ProjectID, TwinID: job.TwinID,
 		Revision: job.Revision, DatasetID: dataset.ID, Manifest: manifest,
@@ -315,6 +327,9 @@ func (r Runner) predict(ctx context.Context, job Job, caller model.Caller, trans
 	input := job.Predict
 	version, err := r.Repo.LoadVersion(ctx, job.ProjectID, input.VersionID)
 	if err != nil {
+		return nil, err
+	}
+	if err := verifyManifestNamespaces(version.Manifest, r.ProviderNamespaces); err != nil {
 		return nil, err
 	}
 	provider, err := model.IntervalsForCaller(caller, transport)

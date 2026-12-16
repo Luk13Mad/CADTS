@@ -99,6 +99,7 @@ type Job struct {
 	WorkerID       string                        `json:"WorkerID,omitempty"`
 	LeaseUntil     time.Time                     `json:"LeaseUntil,omitempty"`
 	NextEligibleAt time.Time                     `json:"NextEligibleAt,omitempty"`
+	WaitingSince   time.Time                     `json:"WaitingSince,omitempty"`
 	IdempotencyKey string                        `json:"IdempotencyKey,omitempty"`
 	RequestDigest  string                        `json:"RequestDigest,omitempty"`
 	Plan           process.CompiledPlan          `json:"Plan"`

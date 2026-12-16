@@ -33,6 +33,7 @@ class App implements OnInit {
   readonly busy = signal(false);
   readonly confirmingDelete = signal(false);
   readonly confirmingDeleteDataset = signal(false);
+  readonly authRequired = signal(false);
   readonly targets = signal<Port[]>([]);
   readonly project = computed(() => this.work()?.Project);
   readonly canTrain = computed(() => ['owner', 'creator'].includes(this.work()?.Project.Role ?? ''));
@@ -113,15 +114,24 @@ class App implements OnInit {
       .catch(() => {});
     void this.request<Example>('/example.json').then(example => this.example.set(example)).catch(() => {});
     await this.act(async () => {
-      const session = await this.request<Session>('/api/v1/session');
-      this.session.set(session);
-      const segments = location.pathname.split('/');
-      let requested = '';
-      if (segments[1] === 'projects' && segments[2]) {
-        try { requested = decodeURIComponent(segments[2]); } catch { requested = segments[2]; }
+      try {
+        const session = await this.request<Session>('/api/v1/session');
+        this.authRequired.set(false);
+        this.session.set(session);
+        const segments = location.pathname.split('/');
+        let requested = '';
+        if (segments[1] === 'projects' && segments[2]) {
+          try { requested = decodeURIComponent(segments[2]); } catch { requested = segments[2]; }
+        }
+        const project = session.Projects.find(item => item.ID === requested) ?? session.Projects[0];
+        if (project) await this.openProject(project.ID);
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 401) {
+          this.authRequired.set(true);
+          return;
+        }
+        throw error;
       }
-      const project = session.Projects.find(item => item.ID === requested) ?? session.Projects[0];
-      if (project) await this.openProject(project.ID);
     });
   }
 
@@ -555,22 +565,62 @@ class App implements OnInit {
     }
   }
 
+  hasHostedSession() {
+    return readCookie('cadts_csrf') !== '';
+  }
+
+  async signOut() {
+    await this.act(async () => {
+      await this.request<void>('/auth/logout', 'POST');
+      this.session.set(null);
+      this.work.set(null);
+      this.authRequired.set(true);
+    });
+  }
+
   private projectURL(path = '') {
     return `/api/v1/projects/${encodeURIComponent(this.projectID())}${path}`;
   }
 
   private async request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+    const headers: Record<string, string> = {};
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (method !== 'GET' && method !== 'HEAD') {
+      const csrf = readCookie('cadts_csrf');
+      if (csrf) {
+        headers['X-CSRF-Token'] = csrf;
+      }
+    }
     const response = await fetch(path, {
-      method, headers: body === undefined ? {} : {'Content-Type': 'application/json'},
+      method, headers,
       body: body === undefined ? undefined : JSON.stringify(body)
     });
     if (!response.ok) {
       const problem = await response.json().catch(() => null);
-      throw new Error(problem?.error ?? `Request failed (HTTP ${response.status}).`);
+      throw new HttpError(response.status, problem?.error ?? `Request failed (HTTP ${response.status}).`);
     }
     if (response.status === 204) return undefined as T;
     return await response.json() as T;
   }
+}
+
+class HttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+function readCookie(name: string): string {
+  const prefix = name + '=';
+  for (const part of document.cookie.split(';')) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length));
+    }
+  }
+  return '';
 }
 
 function csvField(value: string | number | undefined) {

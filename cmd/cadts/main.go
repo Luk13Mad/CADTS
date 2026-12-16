@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Luk13Mad/cadts/internal/auth"
 	"github.com/Luk13Mad/cadts/internal/config"
 	"github.com/Luk13Mad/cadts/internal/model"
 	"github.com/Luk13Mad/cadts/internal/postgres"
@@ -289,21 +290,49 @@ func runAPI(ctx context.Context, args []string, getenv func(string) string, onRe
 	if err := cfg.Validate(config.RoleAPI); err != nil {
 		return err
 	}
-	if cfg.Profile == config.ProfileHosted {
-		_, _, db, err := openHostedDeps(ctx, cfg, getenv)
-		if err != nil {
-			return err
-		}
-		_ = db.Close()
-		return fmt.Errorf("hosted OIDC session authentication is implemented in Milestone 4")
-	}
 	connections, _, err := cfg.ResolveProviders()
+	if err != nil {
+		return err
+	}
+	meta, err := cfg.ResolveProviderMetadata()
 	if err != nil {
 		return err
 	}
 	catalog, err := loadCatalog(cfg.Catalog.Path)
 	if err != nil {
 		return err
+	}
+	if cfg.Profile == config.ProfileHosted {
+		repo, _, db, err := openHostedDeps(ctx, cfg, getenv)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		authStore, clientSecret, err := openHostedAuth(cfg, db)
+		if err != nil {
+			return err
+		}
+		oidcAuth, err := buildHostedAuthenticator(cfg, authStore, clientSecret)
+		if err != nil {
+			return err
+		}
+		api := workbench.API{
+			Repo:                 repo,
+			Catalog:              catalog,
+			Connections:          connEnabledMap(connections),
+			CanonicalConnections: meta.CanonicalIDs,
+			ProviderNamespaces:   meta.Namespaces,
+			AuthorizedRecipes:    meta.AuthorizedRecipes,
+			Origin:               cfg.OriginPolicy(),
+			Identify:             oidcAuth.Identify,
+		}
+		mux := http.NewServeMux()
+		mux.Handle("/auth/", oidcAuth.Handler())
+		mux.Handle("/api/", api.Handler())
+		if cfg.Web.StaticDir != "" {
+			mux.Handle("/", workbenchFiles(cfg.Web.StaticDir))
+		}
+		return serving(ctx, cfg.Listen, cfg.OriginPolicy(), mux, onReady)
 	}
 	store, err := workbench.OpenStore(cfg.Database.LocalStateDir)
 	if err != nil {
@@ -315,8 +344,11 @@ func runAPI(ctx context.Context, args []string, getenv func(string) string, onRe
 	}
 	api := workbench.API{
 		Repo: store, Catalog: catalog, Connections: connEnabledMap(connections),
-		Origin:   cfg.OriginPolicy(),
-		Identify: func(*http.Request) (string, error) { return cfg.Identity.LocalOwner, nil },
+		CanonicalConnections: meta.CanonicalIDs,
+		ProviderNamespaces:   meta.Namespaces,
+		AuthorizedRecipes:    meta.AuthorizedRecipes,
+		Origin:               cfg.OriginPolicy(),
+		Identify:             func(*http.Request) (string, error) { return cfg.Identity.LocalOwner, nil },
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/api/", api.Handler())
@@ -364,14 +396,27 @@ func runWorker(ctx context.Context, args []string, getenv func(string) string, o
 	if err != nil {
 		return err
 	}
-	transport := buildTransport(connections, tokens)
+	meta, err := cfg.ResolveProviderMetadata()
+	if err != nil {
+		return err
+	}
 	if cfg.Profile == config.ProfileHosted {
 		repo, _, db, err := openHostedDeps(ctx, cfg, getenv)
 		if err != nil {
 			return err
 		}
 		defer db.Close()
-		stopWorkers := newRunner(repo, transport, cfg.Worker).Start(ctx)
+		authStore, clientSecret, err := openHostedAuth(cfg, db)
+		if err != nil {
+			return err
+		}
+		transport := buildHostedTransport(cfg, connections, authStore, clientSecret)
+		runner := newRunner(repo, transport, cfg.Worker)
+		runner.ProviderNamespaces = meta.Namespaces
+		stopWorkers := runner.Start(ctx)
+		if cfg.Worker.WaitingAuthTTLSec > 0 {
+			go expireWaitingLoop(ctx, repo, time.Duration(cfg.Worker.WaitingAuthTTLSec)*time.Second)
+		}
 		if onReady != nil {
 			onReady(cfg.Worker.ID)
 		}
@@ -379,12 +424,15 @@ func runWorker(ctx context.Context, args []string, getenv func(string) string, o
 		stopWorkers()
 		return nil
 	}
+	transport := buildTransport(connections, tokens)
 	store, err := workbench.OpenStore(cfg.Database.LocalStateDir)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
-	stopWorkers := newRunner(store, transport, cfg.Worker).Start(ctx)
+	runner := newRunner(store, transport, cfg.Worker)
+	runner.ProviderNamespaces = meta.Namespaces
+	stopWorkers := runner.Start(ctx)
 	if onReady != nil {
 		onReady(cfg.Worker.ID)
 	}
@@ -419,7 +467,31 @@ func runReferenceProvider(ctx context.Context, args []string, getenv func(string
 	return serveReferenceProvider(ctx, cfg, onReady)
 }
 
+func expireWaitingLoop(ctx context.Context, repo *postgres.Repository, ttl time.Duration) {
+	ticker := time.NewTicker(min(ttl/4, 5*time.Minute))
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			_, _ = repo.ExpireWaitingJobs(ctx, time.Now().UTC().Add(-ttl))
+		}
+	}
+}
+
 func serveReferenceProvider(ctx context.Context, cfg config.Config, onReady func(string)) error {
+	backend := reference.Provider{Directory: cfg.Storage.LocalDir}
+	if cfg.Identity.Mode == "oidc" {
+		jwtAuth := auth.JWTAuthorizer{
+			JWKS: &auth.JWKSClient{
+				IssuerURL:         cfg.Identity.IssuerURL,
+				AllowLoopbackHTTP: cfg.Identity.AllowLoopbackHTTP,
+			},
+			Audience: cfg.Identity.Audience,
+		}
+		return serving(ctx, cfg.Listen, workbench.OriginPolicy{}, providerHandlerWithAuth(backend, jwtAuth.Authorize), onReady)
+	}
 	token, err := config.ResolveSecret(cfg.Providers["reference"].Token, cfg.Providers["reference"].TokenSecretFile)
 	if err != nil {
 		return err
@@ -427,7 +499,6 @@ func serveReferenceProvider(ctx context.Context, cfg config.Config, onReady func
 	if token == "" {
 		return fmt.Errorf("reference-provider requires a bearer token")
 	}
-	backend := reference.Provider{Directory: cfg.Storage.LocalDir}
 	return serving(ctx, cfg.Listen, workbench.OriginPolicy{}, providerHandler(backend, token), onReady)
 }
 

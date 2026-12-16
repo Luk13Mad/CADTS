@@ -25,6 +25,7 @@ type Manifest struct {
 	Initial        []BindingFit         `json:"initial"`
 	ReplicateCount int                  `json:"replicateCount"`
 	Bootstrap      []BootstrapFit       `json:"bootstrap"`
+	Namespaces     map[string]string    `json:"namespaces,omitempty"`
 }
 
 type BindingCohort struct {

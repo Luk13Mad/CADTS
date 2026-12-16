@@ -19,12 +19,15 @@ import (
 )
 
 type API struct {
-	Repo        APIRepository
-	Catalog     process.CatalogSnapshot
-	Connections map[string]bool
-	Identify    func(*http.Request) (string, error)
-	Engine      execution.Engine
-	Origin      OriginPolicy
+	Repo                 APIRepository
+	Catalog              process.CatalogSnapshot
+	Connections          map[string]bool
+	CanonicalConnections map[string]string
+	ProviderNamespaces   map[string]string
+	AuthorizedRecipes    map[string][]string
+	Identify             func(*http.Request) (string, error)
+	Engine               execution.Engine
+	Origin               OriginPolicy
 }
 
 func resolveEngine(e execution.Engine) execution.Engine {
@@ -340,7 +343,7 @@ func (a API) queueTrain(w http.ResponseWriter, r *http.Request, user string) err
 	if err != nil {
 		return err
 	}
-	plan, _, err := a.checkTraining(r, dataset, twin, input)
+	plan, _, err := a.checkTraining(r, dataset, twin, &input)
 	if err != nil {
 		return err
 	}
@@ -370,7 +373,7 @@ func (a API) previewTraining(w http.ResponseWriter, r *http.Request, user string
 	if err != nil {
 		return err
 	}
-	_, alignment, err := a.checkTraining(r, dataset, twin, input)
+	_, alignment, err := a.checkTraining(r, dataset, twin, &input)
 	if err != nil {
 		return err
 	}
@@ -381,7 +384,7 @@ func (a API) previewTraining(w http.ResponseWriter, r *http.Request, user string
 	return nil
 }
 
-func (a API) checkTraining(r *http.Request, dataset Dataset, twin Twin, input TrainInput) (process.CompiledPlan, []execution.EdgeAlignment, error) {
+func (a API) checkTraining(r *http.Request, dataset Dataset, twin Twin, input *TrainInput) (process.CompiledPlan, []execution.EdgeAlignment, error) {
 	if dataset.ProjectID != twin.ProjectID {
 		return process.CompiledPlan{}, nil, ErrNotFound
 	}
@@ -392,7 +395,10 @@ func (a API) checkTraining(r *http.Request, dataset Dataset, twin Twin, input Tr
 	if err != nil {
 		return process.CompiledPlan{}, nil, invalid(err.Error())
 	}
-	request := trainingRequest("", dataset, input)
+	if err := a.resolveAndCheckConnections(input, twin); err != nil {
+		return process.CompiledPlan{}, nil, err
+	}
+	request := trainingRequest("", dataset, *input)
 	if len(request.Bindings) != len(input.Mappings) {
 		return process.CompiledPlan{}, nil, invalid("duplicate model mapping")
 	}
@@ -411,6 +417,43 @@ func (a API) checkTraining(r *http.Request, dataset Dataset, twin Twin, input Tr
 	return plan, alignment, nil
 }
 
+func (a API) resolveAndCheckConnections(input *TrainInput, twin Twin) error {
+	modelRefs := make(map[string]string)
+	for _, st := range twin.Spec.Stages {
+		for _, m := range st.Models {
+			modelRefs[st.ID+"\x00"+m.ID] = m.ModelRef
+		}
+	}
+	for i := range input.Mappings {
+		conn := input.Mappings[i].Connection
+		if canonical, ok := a.CanonicalConnections[conn]; ok && canonical != "" {
+			conn = canonical
+			input.Mappings[i].Connection = canonical
+		}
+		if len(a.AuthorizedRecipes) > 0 {
+			if allowed := a.AuthorizedRecipes[conn]; len(allowed) > 0 {
+				ref := modelRefs[input.Mappings[i].Binding.Stage+"\x00"+input.Mappings[i].Binding.Model]
+				if !slices.Contains(allowed, ref) {
+					return invalid("recipe is not authorized on connection " + conn)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func verifyManifestNamespaces(manifest execution.Manifest, active map[string]string) error {
+	if len(active) == 0 || len(manifest.Namespaces) == 0 {
+		return nil
+	}
+	for conn, pinned := range manifest.Namespaces {
+		if current, ok := active[conn]; ok && current != "" && current != pinned {
+			return conflictErr("trained fit namespace no longer matches configured provider connection")
+		}
+	}
+	return nil
+}
+
 func (a API) queuePrediction(w http.ResponseWriter, r *http.Request, user string) error {
 	var input PredictInput
 	if err := decode(w, r, &input); err != nil {
@@ -425,6 +468,9 @@ func (a API) queuePrediction(w http.ResponseWriter, r *http.Request, user string
 	if len(input.Targets) == 0 || math.IsNaN(input.Level) || input.Level < 0 || input.Level >= 1 ||
 		(input.Level > 0 && version.Manifest.ReplicateCount < 2) {
 		return invalid("prediction needs output targets and a valid interval level for this version")
+	}
+	if err := verifyManifestNamespaces(version.Manifest, a.ProviderNamespaces); err != nil {
+		return err
 	}
 	if err := version.Manifest.ValidatePrediction(input.Inputs, input.Targets); err != nil {
 		return invalid(err.Error())

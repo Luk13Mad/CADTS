@@ -22,10 +22,13 @@ import (
 )
 
 func providerHandler(backend reference.Provider, token string) http.Handler {
-	authFn := func(r *http.Request, _ model.Caller) bool {
+	return providerHandlerWithAuth(backend, func(r *http.Request, _ model.Caller) bool {
 		actual, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		return ok && subtle.ConstantTimeCompare([]byte(actual), []byte(token)) == 1
-	}
+	})
+}
+
+func providerHandlerWithAuth(backend reference.Provider, authFn func(*http.Request, model.Caller) bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("POST /v1/import-artifact", reference.ImportHandler(backend, authFn))
 	mux.Handle("/", remote.Handler(backend, authFn))

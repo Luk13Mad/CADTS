@@ -1001,6 +1001,9 @@ func (s *Store) CompleteJob(ctx context.Context, job Job, outcome JobOutcome) er
 		case errors.Is(err, remote.ErrReauthorization):
 			current.Status, current.Phase = waiting, "authorization"
 			current.Error = remote.ErrReauthorization.Error()
+			if current.WaitingSince.IsZero() {
+				current.WaitingSince = time.Now().UTC()
+			}
 		case err != nil && !outcome.RetryAt.IsZero() && authErr == nil:
 			current.Status, current.Phase, current.Error = queued, "retrying", err.Error()
 			current.RetryCount++
@@ -1033,6 +1036,28 @@ func (s *Store) CompleteJob(ctx context.Context, job Job, outcome JobOutcome) er
 		s.removeCheckpoints(job.ID)
 	}
 	return updateErr
+}
+
+// ExpireWaitingJobs fails jobs left in awaiting_authorization older than cutoff.
+func (s *Store) ExpireWaitingJobs(ctx context.Context, cutoff time.Time) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	expired := 0
+	err := s.update(func(st *state) error {
+		for id, job := range st.Jobs {
+			if job.Status == waiting && !job.WaitingSince.IsZero() && job.WaitingSince.Before(cutoff) {
+				job.Status = failed
+				job.Phase = "expired"
+				job.Error = "authorization wait expired"
+				job.LeaseUntil = time.Time{}
+				st.Jobs[id] = job
+				expired++
+			}
+		}
+		return nil
+	})
+	return expired, err
 }
 
 func (s *Store) ProjectExists(ctx context.Context, projectID string) (bool, error) {

@@ -86,7 +86,12 @@ type IdentityConfig struct {
 	ClientSecret      string `json:"clientSecret,omitempty"`
 	ClientSecretFile  string `json:"clientSecretFile,omitempty"`
 	RedirectURL       string `json:"redirectUrl,omitempty"`
+	Audience          string `json:"audience,omitempty"`
+	TokenEndpoint     string `json:"tokenEndpoint,omitempty"`
+	AllowRefresh      bool   `json:"allowRefresh,omitempty"`
+	AllowLoopbackHTTP bool   `json:"allowLoopbackHttp,omitempty"`
 	SessionSecretFile string `json:"sessionSecretFile,omitempty"`
+	GrantSecretFile   string `json:"grantSecretFile,omitempty"`
 }
 
 type CatalogConfig struct {
@@ -101,6 +106,7 @@ type ProviderConfig struct {
 	Token             string            `json:"token,omitempty"`
 	TokenSecretFile   string            `json:"tokenSecretFile,omitempty"`
 	Namespace         string            `json:"namespace,omitempty"`
+	AuthorizedRecipes []string          `json:"authorizedRecipes,omitempty"`
 	AliasOf           string            `json:"aliasOf,omitempty"`
 }
 
@@ -116,6 +122,7 @@ type WorkerConfig struct {
 	HeartbeatMs        int    `json:"heartbeatMs"`
 	PollIntervalMs     int    `json:"pollIntervalMs"`
 	DrainTimeoutSec    int    `json:"drainTimeoutSec"`
+	WaitingAuthTTLSec  int    `json:"waitingAuthTtlSec"`
 }
 
 // DefaultLocal returns the default configuration for the local single-node workbench.
@@ -181,6 +188,7 @@ func defaultHostedBase() Config {
 			HeartbeatMs:        5000,
 			PollIntervalMs:     1000,
 			DrainTimeoutSec:    30,
+			WaitingAuthTTLSec:  86400,
 		},
 	}
 }
@@ -319,8 +327,24 @@ func applyEnv(cfg *Config, getenv func(string) string) error {
 	if v := strings.TrimSpace(getenv("CADTS_OIDC_REDIRECT_URL")); v != "" {
 		cfg.Identity.RedirectURL = v
 	}
+	if v := strings.TrimSpace(getenv("CADTS_OIDC_AUDIENCE")); v != "" {
+		cfg.Identity.Audience = v
+	}
+	if v := strings.TrimSpace(getenv("CADTS_OIDC_TOKEN_ENDPOINT")); v != "" {
+		cfg.Identity.TokenEndpoint = v
+	}
+	if v := strings.TrimSpace(getenv("CADTS_OIDC_ALLOW_REFRESH")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("invalid CADTS_OIDC_ALLOW_REFRESH %q: %w", v, err)
+		}
+		cfg.Identity.AllowRefresh = b
+	}
 	if v := strings.TrimSpace(getenv("CADTS_SESSION_SECRET_FILE")); v != "" {
 		cfg.Identity.SessionSecretFile = v
+	}
+	if v := strings.TrimSpace(getenv("CADTS_GRANT_SECRET_FILE")); v != "" {
+		cfg.Identity.GrantSecretFile = v
 	}
 	if v := strings.TrimSpace(getenv("CADTS_CATALOG")); v != "" {
 		cfg.Catalog.Path = v
@@ -342,6 +366,7 @@ func applyEnv(cfg *Config, getenv func(string) string) error {
 		{"CADTS_HEARTBEAT_MS", &cfg.Worker.HeartbeatMs},
 		{"CADTS_POLL_INTERVAL_MS", &cfg.Worker.PollIntervalMs},
 		{"CADTS_DRAIN_TIMEOUT_SEC", &cfg.Worker.DrainTimeoutSec},
+		{"CADTS_WAITING_AUTH_TTL_SEC", &cfg.Worker.WaitingAuthTTLSec},
 	} {
 		if raw := strings.TrimSpace(getenv(item.env)); raw != "" {
 			n, err := strconv.Atoi(raw)
@@ -407,6 +432,49 @@ func (c Config) OriginPolicy() workbench.OriginPolicy {
 		PublicOrigin:      c.Web.PublicOrigin,
 		TrustedProxyCIDRs: c.Web.TrustedProxyCIDRs,
 	}
+}
+
+// ProviderMetadata summarizes resolved canonical IDs, artifact namespaces, and authorized recipes.
+type ProviderMetadata struct {
+	CanonicalIDs      map[string]string
+	Namespaces        map[string]string
+	AuthorizedRecipes map[string][]string
+}
+
+// ResolveProviderMetadata maps aliases to canonical connection IDs alongside configured namespaces and recipes.
+func (c Config) ResolveProviderMetadata() (ProviderMetadata, error) {
+	meta := ProviderMetadata{
+		CanonicalIDs:      make(map[string]string, len(c.Providers)),
+		Namespaces:        make(map[string]string, len(c.Providers)),
+		AuthorizedRecipes: make(map[string][]string, len(c.Providers)),
+	}
+	for name := range c.Providers {
+		resolvedName := name
+		visited := map[string]bool{name: true}
+		entry := c.Providers[name]
+		for entry.AliasOf != "" {
+			if visited[entry.AliasOf] {
+				return ProviderMetadata{}, fmt.Errorf("provider %q has a cyclic alias chain", name)
+			}
+			visited[entry.AliasOf] = true
+			next, ok := c.Providers[entry.AliasOf]
+			if !ok {
+				return ProviderMetadata{}, fmt.Errorf("provider %q aliases unknown provider %q", name, entry.AliasOf)
+			}
+			resolvedName = entry.AliasOf
+			entry = next
+		}
+		meta.CanonicalIDs[name] = resolvedName
+		ns := strings.TrimSpace(entry.Namespace)
+		if ns == "" {
+			ns = resolvedName
+		}
+		meta.Namespaces[resolvedName] = ns
+		if len(entry.AuthorizedRecipes) > 0 {
+			meta.AuthorizedRecipes[resolvedName] = append([]string(nil), entry.AuthorizedRecipes...)
+		}
+	}
+	return meta, nil
 }
 
 // ResolveProviders resolves connection aliases and mounted provider tokens.
@@ -610,6 +678,12 @@ func (c Config) Validate(role Role) error {
 	case RoleReferenceProvider:
 		if strings.TrimSpace(c.Storage.LocalDir) == "" && strings.TrimSpace(c.Storage.Bucket) == "" {
 			return fmt.Errorf("reference-provider requires storage.localDir or storage.bucket")
+		}
+		if c.Identity.Mode == "oidc" {
+			if strings.TrimSpace(c.Identity.IssuerURL) == "" {
+				return fmt.Errorf("reference-provider in oidc mode requires identity.issuerUrl")
+			}
+			break
 		}
 		tok, err := ResolveSecret(c.Providers["reference"].Token, c.Providers["reference"].TokenSecretFile)
 		if err != nil {

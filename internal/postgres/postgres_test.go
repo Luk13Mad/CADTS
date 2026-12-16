@@ -60,6 +60,18 @@ func TestEmbeddedMigrationsStructure(t *testing.T) {
 			t.Fatalf("migration 0002 missing expected clause %q", want)
 		}
 	}
+	ddl3 := migrations[2].SQL
+	for _, want := range []string{
+		"CREATE TABLE IF NOT EXISTS sessions",
+		"CREATE TABLE IF NOT EXISTS auth_transactions",
+		"CREATE TABLE IF NOT EXISTS subject_grants",
+		"waiting_since",
+		"recipes_json",
+	} {
+		if !strings.Contains(ddl3, want) {
+			t.Fatalf("migration 0003 missing expected clause %q", want)
+		}
+	}
 }
 
 // --- Offline sql/driver harness to verify Migrate, CheckSchema, and Put->DB failure cleanup ---
@@ -176,7 +188,7 @@ func TestMigrateCheckSchemaAndUploadRollback(t *testing.T) {
 	}
 
 	applied, err := Migrate(t.Context(), db)
-	if err != nil || len(applied) != 2 || applied[0] != 1 || applied[1] != 2 {
+	if err != nil || len(applied) != 3 || applied[0] != 1 || applied[1] != 2 || applied[2] != 3 {
 		t.Fatalf("unexpected Migrate result: applied=%v err=%v", applied, err)
 	}
 	if err := CheckSchema(t.Context(), db); err != nil {

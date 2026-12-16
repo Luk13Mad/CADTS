@@ -1208,7 +1208,7 @@ func (r *Repository) requeueJob(ctx context.Context, projectID, userID, jobID, e
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE jobs SET status = 'queued', phase = 'queued', error_message = '', retry_count = 0, next_eligible_at = NULL, updated_at = NOW()
+		UPDATE jobs SET status = 'queued', phase = 'queued', error_message = '', retry_count = 0, next_eligible_at = NULL, waiting_since = NULL, updated_at = NOW()
 		WHERE project_id = $1 AND id = $2`, projectID, jobID); err != nil {
 		return workbench.JobView{}, err
 	}
@@ -1558,7 +1558,7 @@ func (r *Repository) CompleteJob(ctx context.Context, job workbench.Job, outcome
 	case errors.Is(effectiveErr, remote.ErrReauthorization):
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE jobs
-			SET status = 'awaiting_authorization', phase = 'authorization', error_message = $1, lease_until = NULL, updated_at = NOW()
+			SET status = 'awaiting_authorization', phase = 'authorization', error_message = $1, waiting_since = COALESCE(waiting_since, NOW()), lease_until = NULL, updated_at = NOW()
 			WHERE project_id = $2 AND id = $3`,
 			remote.ErrReauthorization.Error(), job.ProjectID, job.ID,
 		); err != nil {
@@ -1665,6 +1665,21 @@ func (r *Repository) ReferencedPayloadKeys(ctx context.Context) (map[string]bool
 		}
 	}
 	return keys, rows.Err()
+}
+
+// ExpireWaitingJobs fails jobs stuck in awaiting_authorization older than cutoff.
+func (r *Repository) ExpireWaitingJobs(ctx context.Context, cutoff time.Time) (int, error) {
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE jobs
+		SET status = 'failed', phase = 'expired', error_message = 'authorization wait expired', lease_until = NULL, updated_at = NOW()
+		WHERE status = 'awaiting_authorization' AND waiting_since IS NOT NULL AND waiting_since < $1`,
+		cutoff.UTC(),
+	)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }
 
 // ImportRepository implementation
