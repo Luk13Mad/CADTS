@@ -1,0 +1,413 @@
+{
+  "Spec": {
+    "version": "v1",
+    "stages": [
+      {
+        "id": "polishing",
+        "inputs": [
+          "load_concentration",
+          "wash_ph"
+        ],
+        "outputs": [
+          "polished_product_mass"
+        ],
+        "models": [
+          {
+            "id": "polish",
+            "modelRef": "polishing-performance/v1",
+            "inputs": {
+              "concentration": "load_concentration",
+              "ph": "wash_ph"
+            },
+            "outputs": {
+              "mass_out": "polished_product_mass"
+            }
+          }
+        ]
+      },
+      {
+        "id": "filtration",
+        "inputs": [
+          "feed_mass",
+          "feed_pressure"
+        ],
+        "outputs": [
+          "filtrate_product_mass",
+          "filtrate_volume"
+        ],
+        "models": [
+          {
+            "id": "membrane",
+            "modelRef": "membrane-performance/v1",
+            "inputs": {
+              "mass_in": "feed_mass",
+              "pressure": "feed_pressure"
+            },
+            "outputs": {
+              "product_mass_out": "filtrate_product_mass",
+              "volume": "filtrate_volume"
+            }
+          }
+        ]
+      }
+    ],
+    "transforms": [
+      {
+        "id": "prepare_load",
+        "operation": "mass_over_volume/v1",
+        "sources": {
+          "mass": {
+            "stage": "filtration",
+            "port": "filtrate_product_mass"
+          },
+          "volume": {
+            "stage": "filtration",
+            "port": "filtrate_volume"
+          }
+        },
+        "targets": {
+          "concentration": [
+            {
+              "stage": "polishing",
+              "port": "load_concentration"
+            }
+          ]
+        }
+      }
+    ],
+    "externalInputs": {
+      "batch_feed_mass": [
+        {
+          "stage": "filtration",
+          "port": "feed_mass"
+        }
+      ],
+      "pressure": [
+        {
+          "stage": "filtration",
+          "port": "feed_pressure"
+        }
+      ],
+      "wash_ph": [
+        {
+          "stage": "polishing",
+          "port": "wash_ph"
+        }
+      ]
+    }
+  },
+  "Dataset": {
+    "Name": "Filtration example batches",
+    "Tables": {
+      "feed": {
+        "IDs": [
+          "batch-01",
+          "batch-02",
+          "batch-03",
+          "batch-04",
+          "batch-05",
+          "batch-06",
+          "batch-07",
+          "batch-08",
+          "batch-09",
+          "batch-10",
+          "batch-11"
+        ],
+        "Columns": [
+          {
+            "Name": "feed_mass",
+            "Unit": "g",
+            "Values": [
+              45,
+              50,
+              55,
+              60,
+              65,
+              70,
+              75,
+              80,
+              85,
+              90,
+              95
+            ]
+          },
+          {
+            "Name": "pressure",
+            "Unit": "bar",
+            "Values": [
+              1.4,
+              2.38,
+              1.54,
+              2.52,
+              1.68,
+              2.66,
+              1.82,
+              2.8,
+              1.96,
+              2.94,
+              2.1
+            ]
+          }
+        ]
+      },
+      "filtration": {
+        "IDs": [
+          "batch-01",
+          "batch-02",
+          "batch-03",
+          "batch-04",
+          "batch-05",
+          "batch-06",
+          "batch-07",
+          "batch-08",
+          "batch-09",
+          "batch-10",
+          "batch-11",
+          "batch-12"
+        ],
+        "Columns": [
+          {
+            "Name": "filtrate_product_mass",
+            "Unit": "g",
+            "Values": [
+              39.44,
+              47.01451,
+              47.14424,
+              54.41641,
+              56.60055,
+              62.46519,
+              63.7664,
+              71.77343,
+              72.17447,
+              78.78831,
+              81.24906,
+              87.5418
+            ]
+          },
+          {
+            "Name": "filtrate_volume",
+            "Unit": "L",
+            "Values": [
+              3.615,
+              5.04871,
+              4.02871,
+              5.70481,
+              4.61536,
+              6.10687,
+              5.24051,
+              6.73094,
+              5.64239,
+              7.31883,
+              6.29765,
+              7.732
+            ]
+          }
+        ]
+      },
+      "polishing": {
+        "IDs": [
+          "batch-01",
+          "batch-02",
+          "batch-03",
+          "batch-04",
+          "batch-05",
+          "batch-06",
+          "batch-07",
+          "batch-08",
+          "batch-09",
+          "batch-10",
+          "batch-11",
+          "batch-12"
+        ],
+        "Columns": [
+          {
+            "Name": "wash_ph",
+            "Unit": "",
+            "Values": [
+              5.5,
+              6.5,
+              7.5,
+              6.3,
+              7.3,
+              6.1,
+              7.1,
+              5.9,
+              6.9,
+              5.7,
+              6.7,
+              5.5
+            ]
+          },
+          {
+            "Name": "polished_product_mass",
+            "Unit": "g",
+            "Values": [
+              21.26448,
+              22.20691,
+              26.16209,
+              22.11976,
+              26.03941,
+              22.40225,
+              25.39051,
+              22.43909,
+              25.38149,
+              22.15656,
+              24.98444,
+              22.21043
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "Training": {
+    "DatasetID": "",
+    "RootSeed": 142,
+    "Replicates": 120,
+    "ExternalInputs": {
+      "batch_feed_mass": {
+        "Table": "feed",
+        "Column": "feed_mass",
+        "Unit": "g"
+      },
+      "pressure": {
+        "Table": "feed",
+        "Column": "pressure",
+        "Unit": "bar"
+      },
+      "wash_ph": {
+        "Table": "polishing",
+        "Column": "wash_ph",
+        "Unit": ""
+      }
+    },
+    "Mappings": [
+      {
+        "Binding": {
+          "Stage": "filtration",
+          "Model": "membrane"
+        },
+        "BatchIDs": [
+          "batch-01",
+          "batch-02",
+          "batch-03",
+          "batch-04",
+          "batch-05",
+          "batch-06",
+          "batch-07",
+          "batch-08",
+          "batch-09",
+          "batch-10",
+          "batch-11"
+        ],
+        "Responses": {
+          "filtrate_product_mass": {
+            "Table": "filtration",
+            "Column": "filtrate_product_mass",
+            "Unit": "g"
+          },
+          "filtrate_volume": {
+            "Table": "filtration",
+            "Column": "filtrate_volume",
+            "Unit": "L"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "polishing",
+          "Model": "polish"
+        },
+        "BatchIDs": [
+          "batch-01",
+          "batch-02",
+          "batch-03",
+          "batch-04",
+          "batch-05",
+          "batch-06",
+          "batch-07",
+          "batch-08",
+          "batch-09",
+          "batch-10",
+          "batch-11",
+          "batch-12"
+        ],
+        "Responses": {
+          "polished_product_mass": {
+            "Table": "polishing",
+            "Column": "polished_product_mass",
+            "Unit": "g"
+          }
+        },
+        "Connection": "reference"
+      }
+    ]
+  },
+  "Scenarios": [
+    {
+      "IDs": [
+        "standard",
+        "lower-pressure"
+      ],
+      "Columns": [
+        {
+          "Name": "batch_feed_mass",
+          "Unit": "g",
+          "Values": [
+            75,
+            75
+          ]
+        },
+        {
+          "Name": "pressure",
+          "Unit": "bar",
+          "Values": [
+            2.2,
+            1.6
+          ]
+        },
+        {
+          "Name": "wash_ph",
+          "Unit": "",
+          "Values": [
+            6.4,
+            6.4
+          ]
+        }
+      ]
+    },
+    {
+      "IDs": [
+        "higher-load",
+        "different-wash"
+      ],
+      "Columns": [
+        {
+          "Name": "batch_feed_mass",
+          "Unit": "g",
+          "Values": [
+            90,
+            90
+          ]
+        },
+        {
+          "Name": "pressure",
+          "Unit": "bar",
+          "Values": [
+            2.5,
+            2.5
+          ]
+        },
+        {
+          "Name": "wash_ph",
+          "Unit": "",
+          "Values": [
+            6.5,
+            7.1
+          ]
+        }
+      ]
+    }
+  ]
+}

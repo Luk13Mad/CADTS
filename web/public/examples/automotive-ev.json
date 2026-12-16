@@ -1,0 +1,1866 @@
+{
+  "Spec": {
+    "version": "v1",
+    "stages": [
+      {
+        "id": "stamping",
+        "inputs": [
+          "sheet_thickness",
+          "press_force"
+        ],
+        "outputs": [
+          "panel_gap_err",
+          "body_mass"
+        ],
+        "models": [
+          {
+            "id": "press_form",
+            "modelRef": "linear-2x2/v1",
+            "inputs": {
+              "x1": "sheet_thickness",
+              "x2": "press_force"
+            },
+            "outputs": {
+              "y1": "panel_gap_err",
+              "y2": "body_mass"
+            }
+          }
+        ]
+      },
+      {
+        "id": "laser_welding",
+        "inputs": [
+          "panel_gap_in",
+          "laser_power",
+          "weld_speed"
+        ],
+        "outputs": [
+          "weld_warp",
+          "weld_stiffness"
+        ],
+        "models": [
+          {
+            "id": "weld_distortion",
+            "modelRef": "linear-3/v1",
+            "inputs": {
+              "x1": "panel_gap_in",
+              "x2": "laser_power",
+              "x3": "weld_speed"
+            },
+            "outputs": {
+              "y": "weld_warp"
+            }
+          },
+          {
+            "id": "joint_strength",
+            "modelRef": "linear-2/v1",
+            "inputs": {
+              "x1": "panel_gap_in",
+              "x2": "laser_power"
+            },
+            "outputs": {
+              "y": "weld_stiffness"
+            }
+          }
+        ]
+      },
+      {
+        "id": "cell_module",
+        "inputs": [
+          "cell_capacity",
+          "ambient_temp"
+        ],
+        "outputs": [
+          "pack_mass",
+          "internal_res"
+        ],
+        "models": [
+          {
+            "id": "module_build",
+            "modelRef": "linear-2x2/v1",
+            "inputs": {
+              "x1": "cell_capacity",
+              "x2": "ambient_temp"
+            },
+            "outputs": {
+              "y1": "pack_mass",
+              "y2": "internal_res"
+            }
+          }
+        ]
+      },
+      {
+        "id": "thermal_pack",
+        "inputs": [
+          "internal_res",
+          "coolant_flow"
+        ],
+        "outputs": [
+          "pack_temp_rise"
+        ],
+        "models": [
+          {
+            "id": "thermal_rise",
+            "modelRef": "linear-2/v1",
+            "inputs": {
+              "x1": "internal_res",
+              "x2": "coolant_flow"
+            },
+            "outputs": {
+              "y": "pack_temp_rise"
+            }
+          }
+        ]
+      },
+      {
+        "id": "final_assembly",
+        "inputs": [
+          "body_gap_total",
+          "curb_mass",
+          "weld_stiffness",
+          "torque_spec"
+        ],
+        "outputs": [
+          "chassis_alignment_err",
+          "cabin_noise_base"
+        ],
+        "models": [
+          {
+            "id": "alignment_fit",
+            "modelRef": "linear-3/v1",
+            "inputs": {
+              "x1": "body_gap_total",
+              "x2": "curb_mass",
+              "x3": "torque_spec"
+            },
+            "outputs": {
+              "y": "chassis_alignment_err"
+            }
+          },
+          {
+            "id": "nvh_baseline",
+            "modelRef": "linear-2/v1",
+            "inputs": {
+              "x1": "weld_stiffness",
+              "x2": "body_gap_total"
+            },
+            "outputs": {
+              "y": "cabin_noise_base"
+            }
+          }
+        ]
+      },
+      {
+        "id": "eol_dyno",
+        "inputs": [
+          "vehicle_mass",
+          "pack_temp_rise",
+          "chassis_alignment_err",
+          "cabin_noise_base"
+        ],
+        "outputs": [
+          "wltp_wh_per_km",
+          "eol_cabin_noise"
+        ],
+        "models": [
+          {
+            "id": "energy_consumption",
+            "modelRef": "linear-3/v1",
+            "inputs": {
+              "x1": "vehicle_mass",
+              "x2": "pack_temp_rise",
+              "x3": "chassis_alignment_err"
+            },
+            "outputs": {
+              "y": "wltp_wh_per_km"
+            }
+          },
+          {
+            "id": "nvh_acoustic",
+            "modelRef": "quadratic/v1",
+            "inputs": {
+              "x": "cabin_noise_base"
+            },
+            "outputs": {
+              "y": "eol_cabin_noise"
+            }
+          }
+        ]
+      }
+    ],
+    "transforms": [
+      {
+        "id": "fwd_panel_gap",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "stamping",
+            "port": "panel_gap_err"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "laser_welding",
+              "port": "panel_gap_in"
+            }
+          ]
+        }
+      },
+      {
+        "id": "body_tolerance_stack",
+        "operation": "sum/v1",
+        "sources": {
+          "a": {
+            "stage": "stamping",
+            "port": "panel_gap_err"
+          },
+          "b": {
+            "stage": "laser_welding",
+            "port": "weld_warp"
+          }
+        },
+        "targets": {
+          "total": [
+            {
+              "stage": "final_assembly",
+              "port": "body_gap_total"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_weld_stiffness",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "laser_welding",
+            "port": "weld_stiffness"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "final_assembly",
+              "port": "weld_stiffness"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_internal_res",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "cell_module",
+            "port": "internal_res"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "thermal_pack",
+              "port": "internal_res"
+            }
+          ]
+        }
+      },
+      {
+        "id": "vehicle_curb_mass",
+        "operation": "sum/v1",
+        "sources": {
+          "a": {
+            "stage": "stamping",
+            "port": "body_mass"
+          },
+          "b": {
+            "stage": "cell_module",
+            "port": "pack_mass"
+          }
+        },
+        "targets": {
+          "total": [
+            {
+              "stage": "final_assembly",
+              "port": "curb_mass"
+            },
+            {
+              "stage": "eol_dyno",
+              "port": "vehicle_mass"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_pack_temp",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "thermal_pack",
+            "port": "pack_temp_rise"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "eol_dyno",
+              "port": "pack_temp_rise"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_chassis_align",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "final_assembly",
+            "port": "chassis_alignment_err"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "eol_dyno",
+              "port": "chassis_alignment_err"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_cabin_noise",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "final_assembly",
+            "port": "cabin_noise_base"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "eol_dyno",
+              "port": "cabin_noise_base"
+            }
+          ]
+        }
+      }
+    ],
+    "externalInputs": {
+      "sheet_thickness": [
+        {
+          "stage": "stamping",
+          "port": "sheet_thickness"
+        }
+      ],
+      "press_force": [
+        {
+          "stage": "stamping",
+          "port": "press_force"
+        }
+      ],
+      "laser_power": [
+        {
+          "stage": "laser_welding",
+          "port": "laser_power"
+        }
+      ],
+      "weld_speed": [
+        {
+          "stage": "laser_welding",
+          "port": "weld_speed"
+        }
+      ],
+      "cell_capacity": [
+        {
+          "stage": "cell_module",
+          "port": "cell_capacity"
+        }
+      ],
+      "ambient_temp": [
+        {
+          "stage": "cell_module",
+          "port": "ambient_temp"
+        }
+      ],
+      "coolant_flow": [
+        {
+          "stage": "thermal_pack",
+          "port": "coolant_flow"
+        }
+      ],
+      "torque_spec": [
+        {
+          "stage": "final_assembly",
+          "port": "torque_spec"
+        }
+      ]
+    }
+  },
+  "Dataset": {
+    "Name": "EV assembly line builds (BiW + battery + EoL)",
+    "Tables": {
+      "biw_and_line_settings": {
+        "IDs": [
+          "vin-01",
+          "vin-02",
+          "vin-03",
+          "vin-04",
+          "vin-05",
+          "vin-06",
+          "vin-07",
+          "vin-08",
+          "vin-09",
+          "vin-10",
+          "vin-11",
+          "vin-12",
+          "vin-13",
+          "vin-14",
+          "vin-15",
+          "vin-16",
+          "vin-17",
+          "vin-18",
+          "vin-19",
+          "vin-20",
+          "vin-21",
+          "vin-22",
+          "vin-23",
+          "vin-24",
+          "vin-25"
+        ],
+        "Columns": [
+          {
+            "Name": "sheet_thickness",
+            "Unit": "mm",
+            "Values": [
+              1.0644,
+              1.1252,
+              1.2014,
+              1.2789,
+              1.3799,
+              1.4582,
+              1.0441,
+              1.1392,
+              1.2159,
+              1.2751,
+              1.384,
+              1.4625,
+              1.0443,
+              1.1425,
+              1.2234,
+              1.3022,
+              1.3717,
+              1.4584,
+              1.055,
+              1.1157,
+              1.213,
+              1.2809,
+              1.3772,
+              1.4565,
+              1.0577
+            ]
+          },
+          {
+            "Name": "press_force",
+            "Unit": "kN",
+            "Values": [
+              1813.2371,
+              2220.3958,
+              2625.5302,
+              2097.7881,
+              2500.0767,
+              1944.1961,
+              2357.7658,
+              1782.7283,
+              2203.6893,
+              2647.6568,
+              2085.0224,
+              2519.0088,
+              1955.8012,
+              2349.0188,
+              1794.4808,
+              2229.3096,
+              2642.6713,
+              2084.7541,
+              2517.1738,
+              1933.4522,
+              2353.8007,
+              1794.8198,
+              2210.1564,
+              2620.179,
+              2087.7669
+            ]
+          },
+          {
+            "Name": "laser_power",
+            "Unit": "kW",
+            "Values": [
+              3.4149,
+              5.1059,
+              4.7971,
+              4.4571,
+              4.0568,
+              3.7779,
+              3.4279,
+              5.2006,
+              4.7839,
+              4.5094,
+              4.0584,
+              3.7582,
+              3.4256,
+              5.1981,
+              4.8376,
+              4.4935,
+              4.1019,
+              3.6967,
+              3.4168,
+              5.1461,
+              4.815,
+              4.4239,
+              4.0936,
+              3.6912,
+              3.3441
+            ]
+          },
+          {
+            "Name": "weld_speed",
+            "Unit": "m/min",
+            "Values": [
+              2.2114,
+              2.7776,
+              3.4145,
+              4.0082,
+              2.5452,
+              3.1271,
+              3.7432,
+              2.1878,
+              2.8378,
+              3.3659,
+              3.9967,
+              2.4921,
+              3.1393,
+              3.671,
+              2.1743,
+              2.8247,
+              3.3658,
+              3.9914,
+              2.527,
+              3.0988,
+              3.7411,
+              2.1795,
+              2.806,
+              3.4096,
+              4.0075
+            ]
+          },
+          {
+            "Name": "coolant_flow",
+            "Unit": "L/min",
+            "Values": [
+              8.5549,
+              11.1657,
+              13.9753,
+              8.4761,
+              11.4916,
+              13.9714,
+              8.6008,
+              11.4787,
+              13.9869,
+              8.4715,
+              11.2609,
+              14.0811,
+              8.4673,
+              11.4935,
+              14.0956,
+              8.3528,
+              11.4924,
+              14.2236,
+              8.5508,
+              11.4806,
+              14.0666,
+              8.3565,
+              11.443,
+              14.2808,
+              8.544
+            ]
+          },
+          {
+            "Name": "torque_spec",
+            "Unit": "Nm",
+            "Values": [
+              71.4645,
+              94.1361,
+              83.3181,
+              72.3581,
+              93.3715,
+              83.6603,
+              71.6927,
+              94.7921,
+              83.231,
+              71.6783,
+              93.7062,
+              83.6582,
+              72.5288,
+              93.9902,
+              82.5267,
+              71.9323,
+              93.7409,
+              82.292,
+              71.9453,
+              93.9656,
+              82.6788,
+              71.4514,
+              93.2379,
+              83.5057,
+              72.5164
+            ]
+          }
+        ]
+      },
+      "battery_cell_settings": {
+        "IDs": [
+          "vin-01",
+          "vin-02",
+          "vin-03",
+          "vin-04",
+          "vin-05",
+          "vin-06",
+          "vin-07",
+          "vin-08",
+          "vin-09",
+          "vin-10",
+          "vin-11",
+          "vin-12",
+          "vin-13",
+          "vin-14",
+          "vin-15",
+          "vin-16",
+          "vin-17",
+          "vin-18",
+          "vin-19",
+          "vin-20",
+          "vin-21",
+          "vin-22"
+        ],
+        "Columns": [
+          {
+            "Name": "cell_capacity",
+            "Unit": "Ah",
+            "Values": [
+              94.8958,
+              117.3925,
+              93.8317,
+              118.2334,
+              94.7706,
+              118.3251,
+              95.6823,
+              116.7004,
+              96.1901,
+              117.7531,
+              94.3451,
+              117.5297,
+              95.7165,
+              118.4042,
+              94.2787,
+              118.2969,
+              93.9602,
+              117.7334,
+              95.3886,
+              118.1873,
+              94.7017,
+              117.6612
+            ]
+          },
+          {
+            "Name": "ambient_temp",
+            "Unit": "\u00b0C",
+            "Values": [
+              18.1511,
+              30.1035,
+              27.2044,
+              25.1283,
+              22.936,
+              20.0379,
+              17.7732,
+              30.1953,
+              27.8268,
+              25.0275,
+              22.7515,
+              20.7621,
+              18.0513,
+              29.8982,
+              27.5923,
+              24.9793,
+              22.6893,
+              20.4514,
+              18.2589,
+              29.8965,
+              27.2326,
+              25.0841
+            ]
+          }
+        ]
+      },
+      "stamping": {
+        "IDs": [
+          "vin-01",
+          "vin-02",
+          "vin-03",
+          "vin-04",
+          "vin-05",
+          "vin-06",
+          "vin-07",
+          "vin-08",
+          "vin-09",
+          "vin-10",
+          "vin-11",
+          "vin-12",
+          "vin-13",
+          "vin-14",
+          "vin-15",
+          "vin-16",
+          "vin-17",
+          "vin-18",
+          "vin-19",
+          "vin-20",
+          "vin-21",
+          "vin-22",
+          "vin-23",
+          "vin-24",
+          "vin-25"
+        ],
+        "Columns": [
+          {
+            "Name": "panel_gap_err",
+            "Unit": "mm",
+            "Values": [
+              0.8238,
+              0.6688,
+              0.492,
+              0.6686,
+              0.4665,
+              0.6822,
+              0.6332,
+              0.7628,
+              0.6044,
+              0.4676,
+              0.5303,
+              0.3933,
+              0.735,
+              0.5904,
+              0.7151,
+              0.5896,
+              0.4372,
+              0.5452,
+              0.554,
+              0.7528,
+              0.5938,
+              0.6759,
+              0.5407,
+              0.4434,
+              0.7117
+            ]
+          },
+          {
+            "Name": "body_mass",
+            "Unit": "kg",
+            "Values": [
+              327.6144,
+              336.9361,
+              348.6652,
+              353.3312,
+              362.845,
+              364.326,
+              331.8228,
+              336.8261,
+              346.2152,
+              353.9407,
+              359.901,
+              367.6368,
+              330.8419,
+              339.8044,
+              343.9362,
+              352.4942,
+              359.0258,
+              367.5928,
+              330.2177,
+              334.0588,
+              347.5725,
+              349.3272,
+              363.4687,
+              369.6779,
+              329.402
+            ]
+          }
+        ]
+      },
+      "laser_welding": {
+        "IDs": [
+          "vin-01",
+          "vin-02",
+          "vin-03",
+          "vin-04",
+          "vin-05",
+          "vin-06",
+          "vin-07",
+          "vin-08",
+          "vin-09",
+          "vin-10",
+          "vin-11",
+          "vin-12",
+          "vin-13",
+          "vin-14",
+          "vin-15",
+          "vin-16",
+          "vin-17",
+          "vin-18",
+          "vin-19",
+          "vin-20",
+          "vin-21",
+          "vin-22",
+          "vin-23",
+          "vin-24",
+          "vin-25"
+        ],
+        "Columns": [
+          {
+            "Name": "weld_warp",
+            "Unit": "mm",
+            "Values": [
+              0.7905,
+              0.9803,
+              0.7279,
+              0.7106,
+              0.7077,
+              0.6566,
+              0.6313,
+              1.0651,
+              0.868,
+              0.6596,
+              0.6042,
+              0.686,
+              0.7192,
+              0.8044,
+              0.9779,
+              0.8472,
+              0.6673,
+              0.542,
+              0.7103,
+              0.9924,
+              0.7674,
+              0.9115,
+              0.7692,
+              0.5406,
+              0.564
+            ]
+          },
+          {
+            "Name": "weld_stiffness",
+            "Unit": "kN/mm",
+            "Values": [
+              47.7205,
+              57.0498,
+              56.6088,
+              53.9896,
+              53.248,
+              49.992,
+              50.1312,
+              56.874,
+              55.8319,
+              55.5202,
+              53.139,
+              52.1085,
+              49.0286,
+              58.0558,
+              55.9565,
+              55.9682,
+              54.8354,
+              50.6753,
+              49.7878,
+              57.3499,
+              56.8489,
+              54.6925,
+              53.5142,
+              51.9376,
+              49.4111
+            ]
+          }
+        ]
+      },
+      "cell_module": {
+        "IDs": [
+          "vin-01",
+          "vin-02",
+          "vin-03",
+          "vin-04",
+          "vin-05",
+          "vin-06",
+          "vin-07",
+          "vin-08",
+          "vin-09",
+          "vin-10",
+          "vin-11",
+          "vin-12",
+          "vin-13",
+          "vin-14",
+          "vin-15",
+          "vin-16",
+          "vin-17",
+          "vin-18",
+          "vin-19",
+          "vin-20",
+          "vin-21",
+          "vin-22",
+          "vin-23",
+          "vin-24",
+          "vin-25"
+        ],
+        "Columns": [
+          {
+            "Name": "pack_mass",
+            "Unit": "kg",
+            "Values": [
+              417.8993,
+              485.6666,
+              415.3389,
+              483.8876,
+              417.4794,
+              482.6523,
+              419.6003,
+              485.1628,
+              424.7622,
+              486.533,
+              419.7121,
+              484.4058,
+              418.0814,
+              487.756,
+              419.0285,
+              484.8398,
+              415.7813,
+              484.1592,
+              418.2007,
+              487.8237,
+              417.4914,
+              483.7378,
+              445.0,
+              472.0,
+              458.0
+            ]
+          },
+          {
+            "Name": "internal_res",
+            "Unit": "mOhm",
+            "Values": [
+              23.0774,
+              25.4679,
+              25.8152,
+              22.8846,
+              23.867,
+              21.2982,
+              23.2309,
+              24.8414,
+              25.7763,
+              23.4089,
+              24.2364,
+              22.1113,
+              22.5285,
+              24.671,
+              25.6179,
+              23.8586,
+              24.0448,
+              21.0468,
+              23.1095,
+              24.7174,
+              25.0192,
+              23.5478,
+              21.8,
+              20.5,
+              22.4
+            ]
+          }
+        ]
+      },
+      "thermal_pack": {
+        "IDs": [
+          "vin-01",
+          "vin-02",
+          "vin-03",
+          "vin-04",
+          "vin-05",
+          "vin-06",
+          "vin-07",
+          "vin-08",
+          "vin-09",
+          "vin-10",
+          "vin-11",
+          "vin-12",
+          "vin-13",
+          "vin-14",
+          "vin-15",
+          "vin-16",
+          "vin-17",
+          "vin-18",
+          "vin-19",
+          "vin-20",
+          "vin-21",
+          "vin-22",
+          "vin-23",
+          "vin-24",
+          "vin-25"
+        ],
+        "Columns": [
+          {
+            "Name": "pack_temp_rise",
+            "Unit": "\u00b0C",
+            "Values": [
+              22.692,
+              23.0207,
+              19.9516,
+              22.9711,
+              20.7244,
+              16.5932,
+              22.313,
+              21.2288,
+              19.6836,
+              22.7457,
+              21.563,
+              16.158,
+              21.7991,
+              20.8272,
+              20.3148,
+              23.5264,
+              20.9044,
+              15.6378,
+              22.4016,
+              21.269,
+              19.2895,
+              23.6206,
+              18.7538,
+              15.6782,
+              21.9756
+            ]
+          }
+        ]
+      },
+      "final_assembly": {
+        "IDs": [
+          "vin-01",
+          "vin-02",
+          "vin-03",
+          "vin-04",
+          "vin-05",
+          "vin-06",
+          "vin-07",
+          "vin-08",
+          "vin-09",
+          "vin-10",
+          "vin-11",
+          "vin-12",
+          "vin-13",
+          "vin-14",
+          "vin-15",
+          "vin-16",
+          "vin-17",
+          "vin-18",
+          "vin-19",
+          "vin-20",
+          "vin-21",
+          "vin-22",
+          "vin-23",
+          "vin-24",
+          "vin-25"
+        ],
+        "Columns": [
+          {
+            "Name": "chassis_alignment_err",
+            "Unit": "mm",
+            "Values": [
+              0.655,
+              0.5891,
+              0.4293,
+              0.6075,
+              0.335,
+              0.5608,
+              0.4667,
+              0.6921,
+              0.4907,
+              0.4925,
+              0.2942,
+              0.434,
+              0.6306,
+              0.4759,
+              0.6858,
+              0.7318,
+              0.2555,
+              0.4126,
+              0.4281,
+              0.7312,
+              0.5191,
+              0.7823,
+              0.3981,
+              0.3366,
+              0.5498
+            ]
+          },
+          {
+            "Name": "cabin_noise_base",
+            "Unit": "dB",
+            "Values": [
+              57.595,
+              55.0624,
+              53.4544,
+              55.1326,
+              55.1947,
+              55.6186,
+              55.4355,
+              55.5527,
+              54.5184,
+              54.3627,
+              53.8755,
+              54.1909,
+              55.9643,
+              54.0793,
+              55.7169,
+              54.3658,
+              53.7164,
+              55.1615,
+              55.3611,
+              55.1573,
+              53.6631,
+              55.2216,
+              55.0225,
+              54.3221,
+              55.4192
+            ]
+          }
+        ]
+      },
+      "eol_dyno": {
+        "IDs": [
+          "vin-01",
+          "vin-02",
+          "vin-03",
+          "vin-04",
+          "vin-05",
+          "vin-06",
+          "vin-07",
+          "vin-08",
+          "vin-09",
+          "vin-10",
+          "vin-11",
+          "vin-12",
+          "vin-13",
+          "vin-14",
+          "vin-15",
+          "vin-16",
+          "vin-17",
+          "vin-18",
+          "vin-19",
+          "vin-20",
+          "vin-21",
+          "vin-22",
+          "vin-23",
+          "vin-24",
+          "vin-25"
+        ],
+        "Columns": [
+          {
+            "Name": "wltp_wh_per_km",
+            "Unit": "Wh/km",
+            "Values": [
+              187.5698,
+              197.5044,
+              183.6966,
+              201.0289,
+              183.732,
+              187.8977,
+              186.3516,
+              194.9736,
+              185.9232,
+              195.7888,
+              186.2987,
+              189.3916,
+              185.6379,
+              193.8517,
+              185.3938,
+              199.6559,
+              184.7494,
+              188.215,
+              186.1328,
+              196.9121,
+              182.9344,
+              201.3814,
+              182.8568,
+              184.3859,
+              189.8209
+            ]
+          },
+          {
+            "Name": "eol_cabin_noise",
+            "Unit": "dB",
+            "Values": [
+              56.2081,
+              53.5644,
+              53.4574,
+              53.9379,
+              53.8175,
+              53.877,
+              54.108,
+              54.3142,
+              54.101,
+              53.9232,
+              53.6475,
+              52.9801,
+              54.1671,
+              53.9404,
+              54.0202,
+              53.9626,
+              53.2801,
+              53.8309,
+              53.7341,
+              54.1475,
+              53.438,
+              54.7172,
+              53.5108,
+              53.3622,
+              53.7441
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "Training": {
+    "DatasetID": "",
+    "ExternalInputs": {
+      "sheet_thickness": {
+        "Table": "biw_and_line_settings",
+        "Column": "sheet_thickness"
+      },
+      "press_force": {
+        "Table": "biw_and_line_settings",
+        "Column": "press_force"
+      },
+      "laser_power": {
+        "Table": "biw_and_line_settings",
+        "Column": "laser_power"
+      },
+      "weld_speed": {
+        "Table": "biw_and_line_settings",
+        "Column": "weld_speed"
+      },
+      "cell_capacity": {
+        "Table": "battery_cell_settings",
+        "Column": "cell_capacity"
+      },
+      "ambient_temp": {
+        "Table": "battery_cell_settings",
+        "Column": "ambient_temp"
+      },
+      "coolant_flow": {
+        "Table": "biw_and_line_settings",
+        "Column": "coolant_flow"
+      },
+      "torque_spec": {
+        "Table": "biw_and_line_settings",
+        "Column": "torque_spec"
+      }
+    },
+    "Mappings": [
+      {
+        "Binding": {
+          "Stage": "stamping",
+          "Model": "press_form"
+        },
+        "BatchIDs": [
+          "vin-01",
+          "vin-02",
+          "vin-03",
+          "vin-04",
+          "vin-05",
+          "vin-06",
+          "vin-07",
+          "vin-08",
+          "vin-09",
+          "vin-10",
+          "vin-11",
+          "vin-12",
+          "vin-13",
+          "vin-14",
+          "vin-15",
+          "vin-16",
+          "vin-17",
+          "vin-18",
+          "vin-19",
+          "vin-20",
+          "vin-21",
+          "vin-22",
+          "vin-23",
+          "vin-24",
+          "vin-25"
+        ],
+        "Responses": {
+          "panel_gap_err": {
+            "Table": "stamping",
+            "Column": "panel_gap_err"
+          },
+          "body_mass": {
+            "Table": "stamping",
+            "Column": "body_mass"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "laser_welding",
+          "Model": "weld_distortion"
+        },
+        "BatchIDs": [
+          "vin-01",
+          "vin-02",
+          "vin-03",
+          "vin-04",
+          "vin-05",
+          "vin-06",
+          "vin-07",
+          "vin-08",
+          "vin-09",
+          "vin-10",
+          "vin-11",
+          "vin-12",
+          "vin-13",
+          "vin-14",
+          "vin-15",
+          "vin-16",
+          "vin-17",
+          "vin-18",
+          "vin-19",
+          "vin-20",
+          "vin-21",
+          "vin-22",
+          "vin-23",
+          "vin-24",
+          "vin-25"
+        ],
+        "Responses": {
+          "weld_warp": {
+            "Table": "laser_welding",
+            "Column": "weld_warp"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "laser_welding",
+          "Model": "joint_strength"
+        },
+        "BatchIDs": [
+          "vin-01",
+          "vin-02",
+          "vin-03",
+          "vin-04",
+          "vin-05",
+          "vin-06",
+          "vin-07",
+          "vin-08",
+          "vin-09",
+          "vin-10",
+          "vin-11",
+          "vin-12",
+          "vin-13",
+          "vin-14",
+          "vin-15",
+          "vin-16",
+          "vin-17",
+          "vin-18",
+          "vin-19",
+          "vin-20",
+          "vin-21",
+          "vin-22",
+          "vin-23",
+          "vin-24",
+          "vin-25"
+        ],
+        "Responses": {
+          "weld_stiffness": {
+            "Table": "laser_welding",
+            "Column": "weld_stiffness"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "cell_module",
+          "Model": "module_build"
+        },
+        "BatchIDs": [
+          "vin-01",
+          "vin-02",
+          "vin-03",
+          "vin-04",
+          "vin-05",
+          "vin-06",
+          "vin-07",
+          "vin-08",
+          "vin-09",
+          "vin-10",
+          "vin-11",
+          "vin-12",
+          "vin-13",
+          "vin-14",
+          "vin-15",
+          "vin-16",
+          "vin-17",
+          "vin-18",
+          "vin-19",
+          "vin-20",
+          "vin-21",
+          "vin-22"
+        ],
+        "Responses": {
+          "pack_mass": {
+            "Table": "cell_module",
+            "Column": "pack_mass"
+          },
+          "internal_res": {
+            "Table": "cell_module",
+            "Column": "internal_res"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "thermal_pack",
+          "Model": "thermal_rise"
+        },
+        "BatchIDs": [
+          "vin-01",
+          "vin-02",
+          "vin-03",
+          "vin-04",
+          "vin-05",
+          "vin-06",
+          "vin-07",
+          "vin-08",
+          "vin-09",
+          "vin-10",
+          "vin-11",
+          "vin-12",
+          "vin-13",
+          "vin-14",
+          "vin-15",
+          "vin-16",
+          "vin-17",
+          "vin-18",
+          "vin-19",
+          "vin-20",
+          "vin-21",
+          "vin-22",
+          "vin-23",
+          "vin-24",
+          "vin-25"
+        ],
+        "Responses": {
+          "pack_temp_rise": {
+            "Table": "thermal_pack",
+            "Column": "pack_temp_rise"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "final_assembly",
+          "Model": "alignment_fit"
+        },
+        "BatchIDs": [
+          "vin-01",
+          "vin-02",
+          "vin-03",
+          "vin-04",
+          "vin-05",
+          "vin-06",
+          "vin-07",
+          "vin-08",
+          "vin-09",
+          "vin-10",
+          "vin-11",
+          "vin-12",
+          "vin-13",
+          "vin-14",
+          "vin-15",
+          "vin-16",
+          "vin-17",
+          "vin-18",
+          "vin-19",
+          "vin-20",
+          "vin-21",
+          "vin-22",
+          "vin-23",
+          "vin-24",
+          "vin-25"
+        ],
+        "Responses": {
+          "chassis_alignment_err": {
+            "Table": "final_assembly",
+            "Column": "chassis_alignment_err"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "final_assembly",
+          "Model": "nvh_baseline"
+        },
+        "BatchIDs": [
+          "vin-01",
+          "vin-02",
+          "vin-03",
+          "vin-04",
+          "vin-05",
+          "vin-06",
+          "vin-07",
+          "vin-08",
+          "vin-09",
+          "vin-10",
+          "vin-11",
+          "vin-12",
+          "vin-13",
+          "vin-14",
+          "vin-15",
+          "vin-16",
+          "vin-17",
+          "vin-18",
+          "vin-19",
+          "vin-20",
+          "vin-21",
+          "vin-22",
+          "vin-23",
+          "vin-24",
+          "vin-25"
+        ],
+        "Responses": {
+          "cabin_noise_base": {
+            "Table": "final_assembly",
+            "Column": "cabin_noise_base"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "eol_dyno",
+          "Model": "energy_consumption"
+        },
+        "BatchIDs": [
+          "vin-01",
+          "vin-02",
+          "vin-03",
+          "vin-04",
+          "vin-05",
+          "vin-06",
+          "vin-07",
+          "vin-08",
+          "vin-09",
+          "vin-10",
+          "vin-11",
+          "vin-12",
+          "vin-13",
+          "vin-14",
+          "vin-15",
+          "vin-16",
+          "vin-17",
+          "vin-18",
+          "vin-19",
+          "vin-20",
+          "vin-21",
+          "vin-22",
+          "vin-23",
+          "vin-24",
+          "vin-25"
+        ],
+        "Responses": {
+          "wltp_wh_per_km": {
+            "Table": "eol_dyno",
+            "Column": "wltp_wh_per_km"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "eol_dyno",
+          "Model": "nvh_acoustic"
+        },
+        "BatchIDs": [
+          "vin-01",
+          "vin-02",
+          "vin-03",
+          "vin-04",
+          "vin-05",
+          "vin-06",
+          "vin-07",
+          "vin-08",
+          "vin-09",
+          "vin-10",
+          "vin-11",
+          "vin-12",
+          "vin-13",
+          "vin-14",
+          "vin-15",
+          "vin-16",
+          "vin-17",
+          "vin-18",
+          "vin-19",
+          "vin-20",
+          "vin-21",
+          "vin-22",
+          "vin-23",
+          "vin-24",
+          "vin-25"
+        ],
+        "Responses": {
+          "eol_cabin_noise": {
+            "Table": "eol_dyno",
+            "Column": "eol_cabin_noise"
+          }
+        },
+        "Connection": "reference"
+      }
+    ],
+    "Replicates": 100,
+    "RootSeed": 42
+  },
+  "Scenarios": [
+    {
+      "IDs": [
+        "standard-range-trim",
+        "long-range-trim"
+      ],
+      "Columns": [
+        {
+          "Name": "sheet_thickness",
+          "Unit": "mm",
+          "Values": [
+            1.2,
+            1.25
+          ]
+        },
+        {
+          "Name": "press_force",
+          "Unit": "kN",
+          "Values": [
+            2200.0,
+            2250.0
+          ]
+        },
+        {
+          "Name": "laser_power",
+          "Unit": "kW",
+          "Values": [
+            4.3,
+            4.4
+          ]
+        },
+        {
+          "Name": "weld_speed",
+          "Unit": "m/min",
+          "Values": [
+            3.0,
+            3.0
+          ]
+        },
+        {
+          "Name": "cell_capacity",
+          "Unit": "Ah",
+          "Values": [
+            105.0,
+            132.0
+          ]
+        },
+        {
+          "Name": "ambient_temp",
+          "Unit": "\u00b0C",
+          "Values": [
+            22.0,
+            22.0
+          ]
+        },
+        {
+          "Name": "coolant_flow",
+          "Unit": "L/min",
+          "Values": [
+            12.0,
+            14.0
+          ]
+        },
+        {
+          "Name": "torque_spec",
+          "Unit": "Nm",
+          "Values": [
+            85.0,
+            88.0
+          ]
+        }
+      ]
+    },
+    {
+      "IDs": [
+        "underpowered-weld-stress",
+        "nominal-weld"
+      ],
+      "Columns": [
+        {
+          "Name": "sheet_thickness",
+          "Unit": "mm",
+          "Values": [
+            1.08,
+            1.28
+          ]
+        },
+        {
+          "Name": "press_force",
+          "Unit": "kN",
+          "Values": [
+            1850.0,
+            2400.0
+          ]
+        },
+        {
+          "Name": "laser_power",
+          "Unit": "kW",
+          "Values": [
+            3.5,
+            4.7
+          ]
+        },
+        {
+          "Name": "weld_speed",
+          "Unit": "m/min",
+          "Values": [
+            2.3,
+            3.4
+          ]
+        },
+        {
+          "Name": "cell_capacity",
+          "Unit": "Ah",
+          "Values": [
+            115.0,
+            115.0
+          ]
+        },
+        {
+          "Name": "ambient_temp",
+          "Unit": "\u00b0C",
+          "Values": [
+            28.0,
+            20.0
+          ]
+        },
+        {
+          "Name": "coolant_flow",
+          "Unit": "L/min",
+          "Values": [
+            9.2,
+            13.8
+          ]
+        },
+        {
+          "Name": "torque_spec",
+          "Unit": "Nm",
+          "Values": [
+            75.0,
+            92.0
+          ]
+        }
+      ]
+    },
+    {
+      "IDs": [
+        "lightweight-1.08mm",
+        "balanced-1.22mm",
+        "rigid-1.38mm"
+      ],
+      "Columns": [
+        {
+          "Name": "sheet_thickness",
+          "Unit": "mm",
+          "Values": [
+            1.08,
+            1.22,
+            1.38
+          ]
+        },
+        {
+          "Name": "press_force",
+          "Unit": "kN",
+          "Values": [
+            2200.0,
+            2200.0,
+            2200.0
+          ]
+        },
+        {
+          "Name": "laser_power",
+          "Unit": "kW",
+          "Values": [
+            4.4,
+            4.4,
+            4.4
+          ]
+        },
+        {
+          "Name": "weld_speed",
+          "Unit": "m/min",
+          "Values": [
+            3.1,
+            3.1,
+            3.1
+          ]
+        },
+        {
+          "Name": "cell_capacity",
+          "Unit": "Ah",
+          "Values": [
+            115.0,
+            115.0,
+            115.0
+          ]
+        },
+        {
+          "Name": "ambient_temp",
+          "Unit": "\u00b0C",
+          "Values": [
+            22.0,
+            22.0,
+            22.0
+          ]
+        },
+        {
+          "Name": "coolant_flow",
+          "Unit": "L/min",
+          "Values": [
+            10.0,
+            12.0,
+            14.0
+          ]
+        },
+        {
+          "Name": "torque_spec",
+          "Unit": "Nm",
+          "Values": [
+            85.0,
+            85.0,
+            85.0
+          ]
+        }
+      ]
+    }
+  ]
+}

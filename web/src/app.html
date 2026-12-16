@@ -1,0 +1,333 @@
+<header class="topbar">
+  <a class="brand" href="/" aria-label="CADTS workbench home"><span class="brand-mark" aria-hidden="true">C</span> CADTS <span class="brand-subtitle">Workbench</span></a>
+  <div class="account">
+    @if (session(); as session) {
+      <label for="project">Project</label>
+      <select id="project" [ngModel]="projectID()" (ngModelChange)="changeProject($event)" [disabled]="busy()">
+        @for (project of session.Projects; track project.ID) {
+          <option [value]="project.ID">{{ project.Name }}</option>
+        }
+      </select>
+      <span class="user">{{ session.User }}</span>
+    }
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar" aria-label="Project workspace">
+    <div class="sidebar-title"><span>Digital twins</span>
+      @if (canTrain()) {
+        <span class="btn-with-tip">
+          <button class="quiet icon-button" (click)="newTwin()" aria-label="New twin">+</button>
+          <span class="tip tip-left" tabindex="0" role="note" data-tip="Start a blank digital twin definition in this project." aria-label="Start a blank digital twin definition in this project.">?</span>
+        </span>
+      }
+    </div>
+    @for (item of work()?.Twins ?? []; track item.ID) {
+      <button class="twin-link" [class.selected]="twinID() === item.ID" (click)="selectTwin(item.ID)">
+        <span aria-hidden="true" class="twin-dot"></span>{{ item.Name }}
+      </button>
+    } @empty {
+      <p class="muted side-note">No twins in this project yet.</p>
+    }
+    @if (canTrain()) {
+      <div class="sidebar-examples">
+        <div class="sidebar-examples-head">
+          <span>Examples</span>
+          <span class="tip tip-left" tabindex="0" role="note" data-tip="Choose an industry starter graph (pharma, automotive, or service) to load its DAG, dataset, training mapping, and prediction scenarios." aria-label="Load a bundled industry example.">?</span>
+        </div>
+        <select class="example-select" aria-label="Select bundled example" [ngModel]="selectedExampleID()" (ngModelChange)="selectedExampleID.set($event)" [disabled]="busy()">
+          @for (item of examples(); track item.id) {
+            <option [value]="item.id">{{ item.industry }} — {{ item.name }}</option>
+          }
+        </select>
+        @if (selectedExampleEntry(); as picked) {
+          <p class="example-summary">{{ picked.summary }}</p>
+        }
+        <button class="example-button" (click)="loadExample()" [disabled]="busy()"><span>Load example</span><span aria-hidden="true">↗</span></button>
+      </div>
+    }
+    <div class="sidebar-footer">
+      <span class="status-dot"></span><span>{{ project()?.Role ?? 'Connecting' }}</span>
+    </div>
+  </aside>
+
+  <main>
+    <div class="heading">
+      <div><p class="breadcrumb">{{ project()?.Name ?? 'Workspace' }} / Digital twins</p>
+        <h1>{{ twin()?.Name ?? (canTrain() ? 'New digital twin' : 'Digital twins') }}</h1>
+      </div>
+      @if (twin()?.Revision) { <span class="revision">Revision {{ twin()?.Revision }}</span> }
+    </div>
+
+    <nav class="tabs" aria-label="Twin workflow">
+      @for (tab of visibleTabs(); track tab) {
+        <button [class.current]="currentTab() === tab" [attr.aria-current]="currentTab() === tab ? 'page' : null"
+          (click)="currentTab.set(tab)">{{ tab }}
+          @if (tab === 'Jobs' && activeJobs()) { <span class="count">{{ activeJobs() }}</span> }
+        </button>
+      }
+    </nav>
+
+    @if (error()) { <p class="banner error" role="alert">{{ error() }}</p> }
+    @if (message()) { <p class="banner" role="status">{{ message() }}</p> }
+
+    <section class="content">
+      <div class="section-intro"><h2>{{ currentTab() }}</h2><p>{{ tabDescriptions[currentTab()] }}</p></div>
+
+      @switch (currentTab()) {
+        @case ('Twin') {
+          @if (canTrain()) {
+            <article class="card">
+              <label for="twin-name">Twin name</label>
+              <input id="twin-name" [(ngModel)]="name" placeholder="Filtration and polishing">
+              <label for="dag">DAG specification</label>
+              <textarea id="dag" spellcheck="false" rows="13" [(ngModel)]="spec" (ngModelChange)="preview.set(null)"></textarea>
+              <div class="buttons">
+                <span class="btn-with-tip">
+                  <button class="primary" (click)="saveTwin()" [disabled]="busy() || !name || !spec">Save twin</button>
+                  <span class="tip" tabindex="0" role="note" data-tip="Save this twin name and DAG specification as a new twin or next revision." aria-label="Save this twin definition.">?</span>
+                </span>
+                <span class="btn-with-tip">
+                  <button (click)="compile()" [disabled]="busy() || !spec">Compile and preview</button>
+                  <span class="tip" tabindex="0" role="note" data-tip="Validate wiring against the model catalog and render the interactive process graph without saving." aria-label="Compile and preview the DAG without saving.">?</span>
+                </span>
+                @if (twinID()) {
+                  @if (!confirmingDelete()) {
+                    <span class="btn-with-tip push-right">
+                      <button class="danger" (click)="confirmingDelete.set(true)" [disabled]="busy()">Delete twin</button>
+                      <span class="tip tip-right" tabindex="0" role="note" data-tip="Permanently delete this saved twin, its trained versions, and its job history. Datasets stay in the project." aria-label="Delete this saved twin.">?</span>
+                    </span>
+                  } @else {
+                    <span class="confirm-delete push-right">
+                      <span class="confirm-label">Delete this twin and its versions?</span>
+                      <button class="danger-solid" (click)="deleteTwin()" [disabled]="busy()">Confirm delete</button>
+                      <button (click)="confirmingDelete.set(false)" [disabled]="busy()">Keep</button>
+                    </span>
+                  }
+                }
+              </div>
+            </article>
+          } @else {
+            <article class="card"><p>Choose a published version on the Prediction tab to run this twin.</p></article>
+          }
+          @if (preview(); as plan) {
+            <article class="card dag-card">
+              <div class="card-heading">
+                <h3>Compiled process graph</h3>
+                <span class="muted digest">Digest {{ plan.digest.slice(0, 12) }}…</span>
+              </div>
+              <cadts-dag-graph [plan]="plan"></cadts-dag-graph>
+            </article>
+          }
+        }
+        @case ('Training') {
+          <article class="card">
+            <h3>Import dataset</h3>
+            <div class="fields">
+              <label>Dataset name<input [(ngModel)]="datasetName" placeholder="Observed batches"></label>
+              <label>CSV batch ID column<input [(ngModel)]="batchColumn"></label>
+              <label class="file">Add CSV table<input type="file" accept=".csv,text/csv" (change)="importCSV($event)"></label>
+            </div>
+            <label for="tables">Dataset tables</label>
+            <textarea id="tables" spellcheck="false" rows="7" [(ngModel)]="datasetTables"></textarea>
+            <span class="btn-with-tip">
+              <button (click)="saveDataset()" [disabled]="busy() || !datasetName">Save dataset</button>
+              <span class="tip" tabindex="0" role="note" data-tip="Save these numeric tables as an immutable dataset snapshot for reproducible training." aria-label="Save dataset snapshot.">?</span>
+            </span>
+          </article>
+          <article class="card">
+            <h3>Map training inputs</h3>
+            <label for="training-dataset">Dataset snapshot</label>
+            <div class="dataset-select-row">
+              <select id="training-dataset" [ngModel]="datasetID()" (ngModelChange)="selectDataset($event)">
+                <option value="">Select a dataset</option>
+                @for (item of work()?.Datasets ?? []; track item.ID) { <option [value]="item.ID">{{ item.Name }}</option> }
+              </select>
+              @if (datasetID()) {
+                @if (!confirmingDeleteDataset()) {
+                  <span class="btn-with-tip">
+                    <button class="danger" (click)="confirmingDeleteDataset.set(true)" [disabled]="busy()">Delete dataset</button>
+                    <span class="tip tip-right" tabindex="0" role="note" data-tip="Delete this dataset snapshot if no trained versions or active training jobs reference it." aria-label="Delete selected dataset snapshot.">?</span>
+                  </span>
+                } @else {
+                  <span class="confirm-delete">
+                    <span class="confirm-label">Delete this dataset?</span>
+                    <button class="danger-solid" (click)="deleteDataset()" [disabled]="busy()">Confirm delete</button>
+                    <button (click)="confirmingDeleteDataset.set(false)" [disabled]="busy()">Keep</button>
+                  </span>
+                }
+              }
+            </div>
+            <label for="mappings">Model cohorts and column mappings</label>
+            <textarea id="mappings" spellcheck="false" rows="11" [(ngModel)]="mapping" (ngModelChange)="alignment.set(null)"></textarea>
+            <div class="buttons">
+              <span class="btn-with-tip">
+                <button class="primary" (click)="train(false)" [disabled]="busy() || !twinID() || !datasetID()">Train new version</button>
+                <span class="tip" tabindex="0" role="note" data-tip="Fit the initial stage models and all bootstrap replicates in the background to publish a new version." aria-label="Start a background training job.">?</span>
+              </span>
+              <span class="btn-with-tip">
+                <button (click)="train(true)" [disabled]="busy() || !twinID() || !datasetID()">Preview batch alignment</button>
+                <span class="tip" tabindex="0" role="note" data-tip="Inspect which batches use forwarded means, outside-cohort evaluations, or same-batch measurements before fitting." aria-label="Preview batch alignment without fitting.">?</span>
+              </span>
+              <span class="btn-with-tip">
+                <button (click)="draftMapping()" [disabled]="busy() || !twinID() || !datasetID()">Draft mapping</button>
+                <span class="tip" tabindex="0" role="note" data-tip="Auto-generate a starter cohort and column mapping by matching port names to dataset columns." aria-label="Generate a starter training mapping.">?</span>
+              </span>
+            </div>
+          </article>
+          @if (alignment(); as edges) {
+            <article class="card">
+              <h3>Batch alignment</h3>
+              @if (edges.length) {
+                <div class="table-wrap"><table>
+                  <thead><tr><th>Transform input</th><th>Forwarded</th><th>Evaluated outside cohort</th><th>Same-batch measurements</th></tr></thead>
+                  <tbody>
+                  @for (edge of edges; track edge.Transform + '.' + edge.Argument) {
+                    <tr><td>{{ edge.Transform }}.{{ edge.Argument }}</td><td>{{ edge.Forwarded?.length ?? 0 }}</td>
+                      <td>{{ edge.Evaluated?.length ?? 0 }}</td><td>{{ edge.Measured?.length ?? 0 }}</td></tr>
+                  }
+                  </tbody>
+                </table></div>
+              } @else { <p>No forwarded ports. All fitted inputs come from the supplied dataset.</p> }
+            </article>
+          }
+        }
+        @case ('Prediction') {
+          <article class="card">
+            <label for="version">Trained version</label>
+            <select id="version" [ngModel]="versionID()" (ngModelChange)="setVersion($event)">
+              <option value="">Select a version</option>
+              @for (item of versions(); track item.ID) {
+                <option [value]="item.ID">Revision {{ item.Revision }} · {{ item.Replicates }} replicates · {{ item.ID.slice(0, 8) }}</option>
+              }
+            </select>
+            @if (version(); as selected) {
+              @if (selected.MeasuredInputs) {
+                <p class="banner caution">Training used {{ selected.MeasuredInputs }} same-batch measurement substitutions across forwarded ports. Interval calibration can vary for these fits.</p>
+              }
+              <fieldset>
+                <legend>Outputs</legend>
+                <div class="checks">
+                  @for (port of selected.Targets; track port.stage + '.' + port.port) {
+                    <label><input type="checkbox" [checked]="hasTarget(port)" (change)="toggleTarget(port, $any($event.target).checked)">
+                      {{ port.stage }}.{{ port.port }}</label>
+                  }
+                </div>
+              </fieldset>
+            }
+            <div class="fields">
+              <label>Scenario CSV batch ID column<input [(ngModel)]="scenarioBatchColumn"></label>
+              <label class="file">
+                <span class="btn-with-tip">Load scenario CSV<span class="tip" tabindex="0" role="note" data-tip="Parse a numeric CSV file where each row is a scenario and load it into the Scenario batch editor below." aria-label="Load prediction scenarios from a CSV file.">?</span></span>
+                <input type="file" accept=".csv,text/csv" (change)="importScenarioCSV($event)">
+              </label>
+            </div>
+            <label for="scenarios">Scenario batch</label>
+            <textarea id="scenarios" spellcheck="false" rows="9" [(ngModel)]="inputRows"></textarea>
+            @if (example(); as exampleData) {
+              <div class="buttons scenario-buttons">
+                @for (scenario of exampleData.Scenarios; track $index) {
+                  <span class="btn-with-tip">
+                    <button (click)="loadScenario(scenario)">Load scenario {{ $index + 1 }}</button>
+                    <span class="tip" tabindex="0" role="note" [attr.data-tip]="'Load scenario ' + ($index + 1) + ' (' + scenario.IDs.join(', ') + ') into the Scenario batch editor.'" [attr.aria-label]="'Load example scenario ' + ($index + 1)">?</span>
+                  </span>
+                }
+              </div>
+            }
+            <div class="fields">
+              <label>Interval level<input type="number" min="0" max="0.99" step="0.01" [(ngModel)]="level" [disabled]="(version()?.Replicates ?? 0) < 2"></label>
+              <label>Prediction seed<input type="number" min="0" [(ngModel)]="predictionSeed"></label>
+            </div>
+            <p class="muted">Set the interval level to 0 for mean predictions.</p>
+            <span class="btn-with-tip">
+              <button class="primary" (click)="predict()" [disabled]="busy() || !versionID() || !targets().length">Run prediction</button>
+              <span class="tip" tabindex="0" role="note" data-tip="Evaluate the selected trained version on this scenario batch to compute means and studentized uncertainty intervals." aria-label="Run prediction job.">?</span>
+            </span>
+          </article>
+        }
+        @case ('Jobs') {
+          <article class="card">
+            <div class="card-heading">
+              <h3>Project jobs</h3>
+              <span class="btn-with-tip">
+                <button (click)="manualRefresh()" [disabled]="busy()">Refresh</button>
+                <span class="tip tip-right" tabindex="0" role="note" data-tip="Reload project jobs, published versions, and progress from the server." aria-label="Reload project jobs and versions.">?</span>
+              </span>
+            </div>
+            @for (item of work()?.Jobs ?? []; track item.ID) {
+              <button class="job-row" [class.selected]="job()?.ID === item.ID" (click)="inspectJob(item.ID)">
+                <span><strong>{{ item.Kind === 'train' ? 'Training' : 'Prediction' }}</strong><small>{{ item.ID.slice(0, 12) }}</small></span>
+                <span class="job-state" [attr.data-status]="item.Status">{{ item.Status.replaceAll('_', ' ') }}</span>
+              </button>
+            } @empty { <p class="muted">No jobs yet.</p> }
+          </article>
+        }
+      }
+
+      @if (showJob()) {
+        @if (job(); as selected) {
+          <article class="card job-detail" aria-live="polite">
+            <div class="card-heading"><h3>{{ selected.Kind === 'train' ? 'Training' : 'Prediction' }} job</h3>
+              <span class="job-state" [attr.data-status]="selected.Status">{{ selected.Status.replaceAll('_', ' ') }}</span>
+            </div>
+            @if (active(selected)) {
+              <progress [value]="selected.Completed" [max]="selected.Total || 1"></progress>
+              <p class="muted">{{ selected.Completed }} / {{ selected.Total }} · {{ selected.Phase }}</p>
+            }
+            @if (selected.Error) { <p class="banner error">{{ selected.Error }}</p> }
+            <div class="buttons">
+              @if (active(selected) || selected.Status === 'awaiting_authorization') {
+                <span class="btn-with-tip">
+                  <button (click)="jobAction('cancel')" [disabled]="busy()">Cancel</button>
+                  <span class="tip" tabindex="0" role="note" data-tip="Stop this job and prevent it from publishing a version or prediction result." aria-label="Cancel this job.">?</span>
+                </span>
+              }
+              @if (selected.Status === 'awaiting_authorization') {
+                <span class="btn-with-tip">
+                  <button (click)="jobAction('reauthorize')" [disabled]="busy()">Resume after sign-in</button>
+                  <span class="tip" tabindex="0" role="note" data-tip="Requeue this paused job after renewing provider authorization." aria-label="Resume job after reauthorization.">?</span>
+                </span>
+              }
+              @if (selected.Status === 'failed') {
+                <span class="btn-with-tip">
+                  <button (click)="jobAction('retry')" [disabled]="busy()">Retry job</button>
+                  <span class="tip" tabindex="0" role="note" data-tip="Requeue this failed job with its original inputs and any saved fit checkpoints." aria-label="Retry failed job.">?</span>
+                </span>
+              }
+              @if (selected.Status === 'succeeded' && selected.Kind === 'train') {
+                <span class="btn-with-tip">
+                  <button class="primary" (click)="openVersion(selected.VersionID)">Predict with this version</button>
+                  <span class="tip" tabindex="0" role="note" data-tip="Open the Prediction tab with this newly trained version selected." aria-label="Open Prediction tab with this version.">?</span>
+                </span>
+              }
+            </div>
+          </article>
+        }
+        @if (results(); as result) {
+          <article class="card">
+            <div class="card-heading">
+              <h3>Prediction results</h3>
+              <span class="btn-with-tip">
+                <button (click)="exportResult()">Export CSV</button>
+                <span class="tip tip-right" tabindex="0" role="note" data-tip="Download all predicted means and interval bounds as a CSV spreadsheet." aria-label="Export prediction results as CSV.">?</span>
+              </span>
+            </div>
+            <p class="muted">{{ result.Method }} @if (result.Level) { · {{ format(result.Level * 100) }}% pointwise interval · {{ result.Replicates }} replicates }</p>
+            <cadts-prediction-chart [result]="result" [plan]="resultPlan()"></cadts-prediction-chart>
+            <div class="table-wrap"><table>
+              <thead><tr><th>Batch</th><th>Output</th><th>Unit</th><th>Mean</th>@if (result.Bounds) { <th>Lower</th><th>Upper</th> }</tr></thead>
+              <tbody>
+              @for (row of resultRows(); track $index) {
+                <tr><td>{{ row.batch }}</td><td>{{ row.output }}</td><td>{{ row.unit || '—' }}</td><td>{{ format(row.mean) }}</td>
+                  @if (result.Bounds) { <td>{{ format(row.lower) }}</td><td>{{ format(row.upper) }}</td> }
+                </tr>
+              }
+              </tbody>
+            </table></div>
+          </article>
+        }
+      }
+    </section>
+  </main>
+</div>

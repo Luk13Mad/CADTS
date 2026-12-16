@@ -1,0 +1,50 @@
+# CADTS Internal Architecture Documentation
+
+This directory mirrors the Go implementation in [internal/](../internal) for human readers. It documents how CADTS compiles process DAGs, aligns batch cohorts, orchestrates model-based bootstrap training, computes `studentized-bootstrap/v1` prediction intervals, delegates caller credentials, and persists local workbench jobs.
+
+## Package Dependency Map
+
+```mermaid
+flowchart LR
+    CMD["cmd/cadts\n(local|api|worker|reference-provider|migrate)"] --> CFG["internal/config"]
+    CMD --> WB["internal/workbench"]
+    CMD --> REF["internal/reference"]
+    CMD --> REM["internal/remote"]
+    CMD --> EX["internal/execution"]
+    CMD --> PROC["internal/process"]
+
+    CFG --> REM
+    CFG --> WB
+
+    WB --> APP["internal/application"]
+    WB --> EX
+    WB --> REM
+    WB --> MOD["internal/model"]
+    WB --> DATA["internal/data"]
+    WB --> PROC
+
+    APP --> PROC
+    EX --> MOD
+    EX --> PROC
+    EX --> DATA
+    REM --> MOD
+    REM --> DATA
+    REF --> MOD
+    REF --> PROC
+    REF --> DATA
+    MOD --> DATA
+```
+
+## Directory Index
+
+| Docs | Mirrored Package | Responsibility |
+| --- | --- | --- |
+| [application/](application/README.md) | [internal/application](../internal/application) | Project roles (`owner`, `creator`, `consumer`), authorization policies, membership validation, and `CompileTwin` |
+| [process/](process/README.md) | [internal/process](../internal/process) | `DAGSpec` schema, structural validation, topological sorting, catalog binding, SHA-256 plan digest |
+| [data/](data/README.md) | [internal/data](../internal/data) | Finite numeric `Batch` tables, batch-ID/column alignment, `Match`, and unit-checked `Dataset.Select` |
+| [model/](model/README.md) | [internal/model](../internal/model) | `Binding`, `FitHandle`, `Caller`, `*Provider` / `*Transport` interfaces, caller-bound adapters |
+| [execution/](execution/README.md) | [internal/execution](../internal/execution) | Pluggable `Engine` interface, transforms, manifest format, and pruned mean execution |
+| [remote/](remote/README.md) | [internal/remote](../internal/remote) | Batched `/v1/{fit,mean,sample,scale}` HTTP client/server and RFC 8693 `TokenExchange` |
+| [reference/](reference/README.md) | [internal/reference](../internal/reference) | Built-in catalog, idempotent fit artifact storage, QR-based Gaussian OLS fitting & sampling |
+| [config/](config/README.md) | [internal/config](../internal/config) | Versioned `v1` startup configuration, JSON/env/secret-file loading, alias resolution, and role validation (`local`, `api`, `worker`, `reference-provider`, `migrate`) |
+| [workbench/](workbench/README.md) | [internal/workbench](../internal/workbench) | `APIRepository` / `WorkerRepository` / `PayloadStore` contracts, local `Store`, proxy-aware `OriginPolicy`, `/api/v1` HTTP API, leased `Runner` |

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "cli": { "analytics": false },
+  "projects": {
+    "workbench": {
+      "projectType": "application",
+      "root": "",
+      "sourceRoot": "src",
+      "architect": {
+        "build": {
+          "builder": "@angular/build:application",
+          "options": {
+            "browser": "src/main.ts",
+            "index": "src/index.html",
+            "tsConfig": "tsconfig.json",
+            "assets": [{ "glob": "**/*", "input": "public" }],
+            "styles": ["src/styles.css"]
+          }
+        }
+      }
+    }
+  }
+}

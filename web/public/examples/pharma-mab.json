@@ -1,0 +1,1868 @@
+{
+  "Spec": {
+    "version": "v1",
+    "stages": [
+      {
+        "id": "bioreactor",
+        "inputs": [
+          "seed_density",
+          "feed_glucose",
+          "temperature"
+        ],
+        "outputs": [
+          "harvest_mass",
+          "harvest_volume",
+          "hcp_load"
+        ],
+        "models": [
+          {
+            "id": "growth_titer",
+            "modelRef": "linear-3x2/v1",
+            "inputs": {
+              "x1": "seed_density",
+              "x2": "feed_glucose",
+              "x3": "temperature"
+            },
+            "outputs": {
+              "y1": "harvest_mass",
+              "y2": "harvest_volume"
+            }
+          },
+          {
+            "id": "impurity_gen",
+            "modelRef": "linear-2/v1",
+            "inputs": {
+              "x1": "feed_glucose",
+              "x2": "temperature"
+            },
+            "outputs": {
+              "y": "hcp_load"
+            }
+          }
+        ]
+      },
+      {
+        "id": "harvest_clarification",
+        "inputs": [
+          "load_titer",
+          "filter_pressure",
+          "inlet_hcp"
+        ],
+        "outputs": [
+          "clarified_mass",
+          "post_clarification_hcp"
+        ],
+        "models": [
+          {
+            "id": "depth_filter",
+            "modelRef": "linear-3x2/v1",
+            "inputs": {
+              "x1": "load_titer",
+              "x2": "filter_pressure",
+              "x3": "inlet_hcp"
+            },
+            "outputs": {
+              "y1": "clarified_mass",
+              "y2": "post_clarification_hcp"
+            }
+          }
+        ]
+      },
+      {
+        "id": "capture_prota",
+        "inputs": [
+          "clarified_mass",
+          "feed_titer",
+          "resin_cycles",
+          "post_clarification_hcp"
+        ],
+        "outputs": [
+          "eluate_mass",
+          "eluate_volume",
+          "eluate_hcp"
+        ],
+        "models": [
+          {
+            "id": "prota_column",
+            "modelRef": "linear-3x2/v1",
+            "inputs": {
+              "x1": "clarified_mass",
+              "x2": "feed_titer",
+              "x3": "resin_cycles"
+            },
+            "outputs": {
+              "y1": "eluate_mass",
+              "y2": "eluate_volume"
+            }
+          },
+          {
+            "id": "hcp_clearance",
+            "modelRef": "linear-2/v1",
+            "inputs": {
+              "x1": "post_clarification_hcp",
+              "x2": "resin_cycles"
+            },
+            "outputs": {
+              "y": "eluate_hcp"
+            }
+          }
+        ]
+      },
+      {
+        "id": "viral_inactivation",
+        "inputs": [
+          "pool_conc",
+          "hold_ph"
+        ],
+        "outputs": [
+          "vi_mass",
+          "aggregate_pct"
+        ],
+        "models": [
+          {
+            "id": "low_ph_hold",
+            "modelRef": "linear-2x2/v1",
+            "inputs": {
+              "x1": "pool_conc",
+              "x2": "hold_ph"
+            },
+            "outputs": {
+              "y1": "vi_mass",
+              "y2": "aggregate_pct"
+            }
+          }
+        ]
+      },
+      {
+        "id": "polish_iex",
+        "inputs": [
+          "vi_mass",
+          "eluate_hcp",
+          "aggregate_in",
+          "salt_mM"
+        ],
+        "outputs": [
+          "polished_mass",
+          "residual_hcp"
+        ],
+        "models": [
+          {
+            "id": "mass_recovery",
+            "modelRef": "linear-2/v1",
+            "inputs": {
+              "x1": "vi_mass",
+              "x2": "salt_mM"
+            },
+            "outputs": {
+              "y": "polished_mass"
+            }
+          },
+          {
+            "id": "impurity_polish",
+            "modelRef": "linear-3/v1",
+            "inputs": {
+              "x1": "eluate_hcp",
+              "x2": "aggregate_in",
+              "x3": "salt_mM"
+            },
+            "outputs": {
+              "y": "residual_hcp"
+            }
+          }
+        ]
+      },
+      {
+        "id": "formulation",
+        "inputs": [
+          "polished_mass",
+          "residual_hcp",
+          "aggregate_in"
+        ],
+        "outputs": [
+          "final_drug_mass",
+          "release_purity"
+        ],
+        "models": [
+          {
+            "id": "ufdf_release",
+            "modelRef": "linear-3x2/v1",
+            "inputs": {
+              "x1": "polished_mass",
+              "x2": "residual_hcp",
+              "x3": "aggregate_in"
+            },
+            "outputs": {
+              "y1": "final_drug_mass",
+              "y2": "release_purity"
+            }
+          }
+        ]
+      }
+    ],
+    "transforms": [
+      {
+        "id": "harvest_titer",
+        "operation": "mass_over_volume/v1",
+        "sources": {
+          "mass": {
+            "stage": "bioreactor",
+            "port": "harvest_mass"
+          },
+          "volume": {
+            "stage": "bioreactor",
+            "port": "harvest_volume"
+          }
+        },
+        "targets": {
+          "concentration": [
+            {
+              "stage": "harvest_clarification",
+              "port": "load_titer"
+            },
+            {
+              "stage": "capture_prota",
+              "port": "feed_titer"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_hcp",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "bioreactor",
+            "port": "hcp_load"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "harvest_clarification",
+              "port": "inlet_hcp"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_clarified_mass",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "harvest_clarification",
+            "port": "clarified_mass"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "capture_prota",
+              "port": "clarified_mass"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_clar_hcp",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "harvest_clarification",
+            "port": "post_clarification_hcp"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "capture_prota",
+              "port": "post_clarification_hcp"
+            }
+          ]
+        }
+      },
+      {
+        "id": "eluate_conc",
+        "operation": "mass_over_volume/v1",
+        "sources": {
+          "mass": {
+            "stage": "capture_prota",
+            "port": "eluate_mass"
+          },
+          "volume": {
+            "stage": "capture_prota",
+            "port": "eluate_volume"
+          }
+        },
+        "targets": {
+          "concentration": [
+            {
+              "stage": "viral_inactivation",
+              "port": "pool_conc"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_eluate_hcp",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "capture_prota",
+            "port": "eluate_hcp"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "polish_iex",
+              "port": "eluate_hcp"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_vi_mass",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "viral_inactivation",
+            "port": "vi_mass"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "polish_iex",
+              "port": "vi_mass"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_aggregates",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "viral_inactivation",
+            "port": "aggregate_pct"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "polish_iex",
+              "port": "aggregate_in"
+            },
+            {
+              "stage": "formulation",
+              "port": "aggregate_in"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_polished_mass",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "polish_iex",
+            "port": "polished_mass"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "formulation",
+              "port": "polished_mass"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_residual_hcp",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "polish_iex",
+            "port": "residual_hcp"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "formulation",
+              "port": "residual_hcp"
+            }
+          ]
+        }
+      }
+    ],
+    "externalInputs": {
+      "seed_density": [
+        {
+          "stage": "bioreactor",
+          "port": "seed_density"
+        }
+      ],
+      "feed_glucose": [
+        {
+          "stage": "bioreactor",
+          "port": "feed_glucose"
+        }
+      ],
+      "temperature": [
+        {
+          "stage": "bioreactor",
+          "port": "temperature"
+        }
+      ],
+      "filter_pressure": [
+        {
+          "stage": "harvest_clarification",
+          "port": "filter_pressure"
+        }
+      ],
+      "resin_cycles": [
+        {
+          "stage": "capture_prota",
+          "port": "resin_cycles"
+        }
+      ],
+      "hold_ph": [
+        {
+          "stage": "viral_inactivation",
+          "port": "hold_ph"
+        }
+      ],
+      "salt_mM": [
+        {
+          "stage": "polish_iex",
+          "port": "salt_mM"
+        }
+      ]
+    }
+  },
+  "Dataset": {
+    "Name": "mAb campaign batches (upstream + downstream)",
+    "Tables": {
+      "upstream_settings": {
+        "IDs": [
+          "mab-01",
+          "mab-02",
+          "mab-03",
+          "mab-04",
+          "mab-05",
+          "mab-06",
+          "mab-07",
+          "mab-08",
+          "mab-09",
+          "mab-10",
+          "mab-11",
+          "mab-12",
+          "mab-13",
+          "mab-14",
+          "mab-15",
+          "mab-16",
+          "mab-17",
+          "mab-18",
+          "mab-19",
+          "mab-20",
+          "mab-21",
+          "mab-22"
+        ],
+        "Columns": [
+          {
+            "Name": "seed_density",
+            "Unit": "1e6/mL",
+            "Values": [
+              0.3151,
+              0.308,
+              0.3629,
+              0.3888,
+              0.4101,
+              0.4231,
+              0.4384,
+              0.2802,
+              0.3278,
+              0.353,
+              0.3663,
+              0.4141,
+              0.4313,
+              0.4316,
+              0.3169,
+              0.3188,
+              0.3696,
+              0.3555,
+              0.408,
+              0.411,
+              0.4624,
+              0.2888
+            ]
+          },
+          {
+            "Name": "feed_glucose",
+            "Unit": "g/L",
+            "Values": [
+              4.0581,
+              6.0646,
+              8.1784,
+              4.7817,
+              6.8249,
+              8.8964,
+              5.4059,
+              7.5077,
+              3.9974,
+              6.0834,
+              8.166,
+              4.6226,
+              6.7524,
+              8.9818,
+              5.5364,
+              7.5878,
+              4.0404,
+              5.9719,
+              8.1943,
+              4.8259,
+              6.8129,
+              8.7687
+            ]
+          },
+          {
+            "Name": "temperature",
+            "Unit": "\u00b0C",
+            "Values": [
+              35.5623,
+              37.7136,
+              37.2342,
+              36.8995,
+              36.4524,
+              36.0247,
+              35.5303,
+              37.6905,
+              37.2315,
+              36.8918,
+              36.3309,
+              36.0129,
+              35.5341,
+              37.8263,
+              37.3318,
+              36.7946,
+              36.4735,
+              35.9202,
+              35.5222,
+              37.7062,
+              37.3563,
+              36.8824
+            ]
+          },
+          {
+            "Name": "filter_pressure",
+            "Unit": "bar",
+            "Values": [
+              1.0524,
+              1.6498,
+              2.1174,
+              2.5848,
+              1.3248,
+              1.8994,
+              2.3218,
+              1.107,
+              1.6112,
+              2.0546,
+              2.5721,
+              1.3831,
+              1.8735,
+              2.3984,
+              1.131,
+              1.5918,
+              2.0905,
+              2.6035,
+              1.3483,
+              1.822,
+              2.356,
+              1.0611
+            ]
+          }
+        ]
+      },
+      "downstream_settings": {
+        "IDs": [
+          "mab-01",
+          "mab-02",
+          "mab-03",
+          "mab-04",
+          "mab-05",
+          "mab-06",
+          "mab-07",
+          "mab-08",
+          "mab-09",
+          "mab-10",
+          "mab-11",
+          "mab-12",
+          "mab-13",
+          "mab-14",
+          "mab-15",
+          "mab-16",
+          "mab-17",
+          "mab-18",
+          "mab-19",
+          "mab-20",
+          "mab-23",
+          "mab-24"
+        ],
+        "Columns": [
+          {
+            "Name": "resin_cycles",
+            "Unit": "cycles",
+            "Values": [
+              11.906,
+              62.5667,
+              117.9322,
+              47.0741,
+              99.2162,
+              27.5112,
+              83.6267,
+              8.2746,
+              64.7294,
+              118.8957,
+              44.6261,
+              99.2783,
+              28.0608,
+              81.2404,
+              10.4573,
+              64.7653,
+              116.6685,
+              45.7304,
+              98.5488,
+              28.8838,
+              81.0137,
+              8.3946
+            ]
+          },
+          {
+            "Name": "hold_ph",
+            "Unit": "pH",
+            "Values": [
+              3.3627,
+              3.77,
+              3.6728,
+              3.5883,
+              3.5164,
+              3.4125,
+              3.3677,
+              3.7558,
+              3.6665,
+              3.6039,
+              3.4905,
+              3.4121,
+              3.339,
+              3.7382,
+              3.6753,
+              3.5806,
+              3.5034,
+              3.4252,
+              3.358,
+              3.7306,
+              3.672,
+              3.5726
+            ]
+          },
+          {
+            "Name": "salt_mM",
+            "Unit": "mM",
+            "Values": [
+              43.9039,
+              72.1177,
+              99.9109,
+              127.1185,
+              59.1596,
+              86.6769,
+              114.9914,
+              43.0226,
+              71.5274,
+              102.4466,
+              127.3842,
+              60.5274,
+              88.7322,
+              114.3668,
+              43.0015,
+              72.5023,
+              102.9003,
+              128.2666,
+              57.8208,
+              86.2599,
+              113.5967,
+              45.2631
+            ]
+          }
+        ]
+      },
+      "bioreactor": {
+        "IDs": [
+          "mab-01",
+          "mab-02",
+          "mab-03",
+          "mab-04",
+          "mab-05",
+          "mab-06",
+          "mab-07",
+          "mab-08",
+          "mab-09",
+          "mab-10",
+          "mab-11",
+          "mab-12",
+          "mab-13",
+          "mab-14",
+          "mab-15",
+          "mab-16",
+          "mab-17",
+          "mab-18",
+          "mab-19",
+          "mab-20",
+          "mab-21",
+          "mab-22",
+          "mab-23",
+          "mab-24"
+        ],
+        "Columns": [
+          {
+            "Name": "harvest_mass",
+            "Unit": "g",
+            "Values": [
+              637.5846,
+              697.8682,
+              784.86,
+              676.0047,
+              764.9376,
+              843.8445,
+              728.2246,
+              744.3628,
+              628.9415,
+              702.91,
+              796.1929,
+              670.7603,
+              780.3748,
+              837.6748,
+              689.7344,
+              759.0851,
+              637.9235,
+              722.1933,
+              819.5532,
+              665.4191,
+              754.867,
+              804.2035,
+              695.0,
+              742.0
+            ]
+          },
+          {
+            "Name": "harvest_volume",
+            "Unit": "L",
+            "Values": [
+              130.7879,
+              143.5113,
+              153.5317,
+              138.1956,
+              143.2655,
+              149.3304,
+              140.5121,
+              146.7263,
+              135.3118,
+              139.9604,
+              147.587,
+              133.785,
+              145.8661,
+              151.1673,
+              140.7634,
+              148.0134,
+              133.9972,
+              139.3905,
+              147.0846,
+              138.6894,
+              143.3819,
+              149.5472,
+              142.0,
+              146.5
+            ]
+          },
+          {
+            "Name": "hcp_load",
+            "Unit": "ppm",
+            "Values": [
+              1985.3913,
+              2758.9375,
+              2879.9543,
+              2318.7351,
+              2429.2991,
+              2571.545,
+              2050.9213,
+              2881.0839,
+              2370.8229,
+              2481.0209,
+              2595.834,
+              2102.2999,
+              2208.2454,
+              3126.1134,
+              2532.4915,
+              2673.528,
+              2231.9874,
+              2276.15,
+              2379.7447,
+              2561.878,
+              2634.3512,
+              2823.4627,
+              1920.0,
+              2050.0
+            ]
+          }
+        ]
+      },
+      "harvest_clarification": {
+        "IDs": [
+          "mab-01",
+          "mab-02",
+          "mab-03",
+          "mab-04",
+          "mab-05",
+          "mab-06",
+          "mab-07",
+          "mab-08",
+          "mab-09",
+          "mab-10",
+          "mab-11",
+          "mab-12",
+          "mab-13",
+          "mab-14",
+          "mab-15",
+          "mab-16",
+          "mab-17",
+          "mab-18",
+          "mab-19",
+          "mab-20",
+          "mab-21",
+          "mab-22",
+          "mab-23",
+          "mab-24"
+        ],
+        "Columns": [
+          {
+            "Name": "clarified_mass",
+            "Unit": "g",
+            "Values": [
+              508.6401,
+              492.5766,
+              510.543,
+              491.2619,
+              546.2691,
+              565.964,
+              534.1956,
+              517.2008,
+              470.0871,
+              502.7739,
+              542.8273,
+              523.012,
+              558.2589,
+              541.4808,
+              507.6116,
+              526.8253,
+              476.9333,
+              518.3848,
+              583.5671,
+              477.4391,
+              531.5991,
+              553.2994,
+              598.0,
+              636.0
+            ]
+          },
+          {
+            "Name": "post_clarification_hcp",
+            "Unit": "ppm",
+            "Values": [
+              1559.6148,
+              2105.9235,
+              2230.5178,
+              1863.1573,
+              1848.6941,
+              1954.7044,
+              1675.0908,
+              2201.6,
+              1868.286,
+              1976.367,
+              2105.9317,
+              1634.3825,
+              1789.2213,
+              2450.9833,
+              1957.8551,
+              1991.9209,
+              1752.7838,
+              1858.1623,
+              1790.0553,
+              1993.8969,
+              2073.1482,
+              2160.5695,
+              1510.0,
+              1680.0
+            ]
+          }
+        ]
+      },
+      "capture_prota": {
+        "IDs": [
+          "mab-01",
+          "mab-02",
+          "mab-03",
+          "mab-04",
+          "mab-05",
+          "mab-06",
+          "mab-07",
+          "mab-08",
+          "mab-09",
+          "mab-10",
+          "mab-11",
+          "mab-12",
+          "mab-13",
+          "mab-14",
+          "mab-15",
+          "mab-16",
+          "mab-17",
+          "mab-18",
+          "mab-19",
+          "mab-20",
+          "mab-23",
+          "mab-24"
+        ],
+        "Columns": [
+          {
+            "Name": "eluate_mass",
+            "Unit": "g",
+            "Values": [
+              484.4137,
+              453.81,
+              460.7361,
+              454.3045,
+              496.0596,
+              528.0504,
+              493.8059,
+              489.6943,
+              435.6921,
+              460.848,
+              503.559,
+              474.4785,
+              528.0684,
+              501.897,
+              483.6458,
+              484.2779,
+              425.9402,
+              493.67,
+              535.7506,
+              449.4241,
+              540.7557,
+              591.7174
+            ]
+          },
+          {
+            "Name": "eluate_volume",
+            "Unit": "L",
+            "Values": [
+              32.802,
+              34.4349,
+              38.2863,
+              33.7811,
+              36.9664,
+              34.3762,
+              36.5868,
+              33.0719,
+              33.6626,
+              36.3953,
+              35.4809,
+              35.9263,
+              34.0995,
+              37.3649,
+              32.5824,
+              35.4173,
+              36.9279,
+              33.9081,
+              38.7768,
+              32.2409,
+              38.7729,
+              37.4348
+            ]
+          },
+          {
+            "Name": "eluate_hcp",
+            "Unit": "ppm",
+            "Values": [
+              162.6282,
+              227.9001,
+              268.4661,
+              197.4345,
+              224.1638,
+              197.5098,
+              200.5187,
+              209.51,
+              201.0522,
+              243.9907,
+              219.8382,
+              205.1418,
+              180.2633,
+              258.2119,
+              186.7992,
+              216.867,
+              231.7331,
+              200.3763,
+              217.0492,
+              199.4939,
+              195.0414,
+              161.5497
+            ]
+          }
+        ]
+      },
+      "viral_inactivation": {
+        "IDs": [
+          "mab-01",
+          "mab-02",
+          "mab-03",
+          "mab-04",
+          "mab-05",
+          "mab-06",
+          "mab-07",
+          "mab-08",
+          "mab-09",
+          "mab-10",
+          "mab-11",
+          "mab-12",
+          "mab-13",
+          "mab-14",
+          "mab-15",
+          "mab-16",
+          "mab-17",
+          "mab-18",
+          "mab-19",
+          "mab-20",
+          "mab-23",
+          "mab-24"
+        ],
+        "Columns": [
+          {
+            "Name": "vi_mass",
+            "Unit": "g",
+            "Values": [
+              476.6235,
+              442.7522,
+              407.009,
+              447.69,
+              444.3539,
+              504.3965,
+              448.6138,
+              490.2163,
+              436.1947,
+              419.7166,
+              462.7932,
+              439.6174,
+              501.1483,
+              444.0046,
+              495.689,
+              456.4963,
+              390.1945,
+              473.8761,
+              459.9082,
+              461.9439,
+              464.2253,
+              513.306
+            ]
+          },
+          {
+            "Name": "aggregate_pct",
+            "Unit": "%",
+            "Values": [
+              2.6449,
+              1.8991,
+              1.7239,
+              2.2098,
+              2.3355,
+              2.6192,
+              2.537,
+              1.7994,
+              2.1516,
+              1.9302,
+              2.532,
+              2.7479,
+              2.9469,
+              1.7838,
+              2.1552,
+              2.1366,
+              2.2174,
+              2.7679,
+              2.6152,
+              1.869,
+              2.0679,
+              2.303
+            ]
+          }
+        ]
+      },
+      "polish_iex": {
+        "IDs": [
+          "mab-01",
+          "mab-02",
+          "mab-03",
+          "mab-04",
+          "mab-05",
+          "mab-06",
+          "mab-07",
+          "mab-08",
+          "mab-09",
+          "mab-10",
+          "mab-11",
+          "mab-12",
+          "mab-13",
+          "mab-14",
+          "mab-15",
+          "mab-16",
+          "mab-17",
+          "mab-18",
+          "mab-19",
+          "mab-20",
+          "mab-23",
+          "mab-24"
+        ],
+        "Columns": [
+          {
+            "Name": "polished_mass",
+            "Unit": "g",
+            "Values": [
+              434.4316,
+              390.8757,
+              347.3225,
+              378.3823,
+              396.6128,
+              439.83,
+              385.7835,
+              444.3403,
+              385.152,
+              354.6461,
+              389.3977,
+              392.7855,
+              430.5485,
+              381.4493,
+              437.7801,
+              402.825,
+              326.2298,
+              403.4316,
+              415.346,
+              400.0138,
+              401.0118,
+              464.6239
+            ]
+          },
+          {
+            "Name": "residual_hcp",
+            "Unit": "ppm",
+            "Values": [
+              65.0115,
+              71.2917,
+              79.8634,
+              53.9973,
+              76.419,
+              65.1402,
+              59.5933,
+              72.551,
+              64.149,
+              74.9939,
+              64.2153,
+              69.9067,
+              57.1615,
+              75.0561,
+              65.849,
+              72.0632,
+              73.8157,
+              59.7207,
+              72.129,
+              61.4249,
+              57.6235,
+              58.8342
+            ]
+          }
+        ]
+      },
+      "formulation": {
+        "IDs": [
+          "mab-01",
+          "mab-02",
+          "mab-03",
+          "mab-04",
+          "mab-05",
+          "mab-06",
+          "mab-07",
+          "mab-08",
+          "mab-09",
+          "mab-10",
+          "mab-11",
+          "mab-12",
+          "mab-13",
+          "mab-14",
+          "mab-15",
+          "mab-16",
+          "mab-17",
+          "mab-18",
+          "mab-19",
+          "mab-20",
+          "mab-23",
+          "mab-24"
+        ],
+        "Columns": [
+          {
+            "Name": "final_drug_mass",
+            "Unit": "g",
+            "Values": [
+              387.0746,
+              345.0912,
+              299.8917,
+              335.2343,
+              348.6702,
+              388.5837,
+              337.1948,
+              385.773,
+              335.4449,
+              308.1265,
+              342.3536,
+              344.3099,
+              386.5402,
+              335.508,
+              386.9862,
+              351.2587,
+              281.3156,
+              356.0068,
+              362.0365,
+              364.1192,
+              351.6633,
+              421.6333
+            ]
+          },
+          {
+            "Name": "release_purity",
+            "Unit": "%",
+            "Values": [
+              97.0786,
+              96.7691,
+              97.1658,
+              97.4283,
+              96.8202,
+              97.0153,
+              97.4832,
+              97.233,
+              97.4566,
+              97.0471,
+              97.0908,
+              96.665,
+              97.0125,
+              97.2809,
+              97.2499,
+              97.1154,
+              96.6586,
+              97.1509,
+              96.8733,
+              97.8671,
+              97.3855,
+              97.7726
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "Training": {
+    "DatasetID": "",
+    "ExternalInputs": {
+      "seed_density": {
+        "Table": "upstream_settings",
+        "Column": "seed_density"
+      },
+      "feed_glucose": {
+        "Table": "upstream_settings",
+        "Column": "feed_glucose"
+      },
+      "temperature": {
+        "Table": "upstream_settings",
+        "Column": "temperature"
+      },
+      "filter_pressure": {
+        "Table": "upstream_settings",
+        "Column": "filter_pressure"
+      },
+      "resin_cycles": {
+        "Table": "downstream_settings",
+        "Column": "resin_cycles"
+      },
+      "hold_ph": {
+        "Table": "downstream_settings",
+        "Column": "hold_ph"
+      },
+      "salt_mM": {
+        "Table": "downstream_settings",
+        "Column": "salt_mM"
+      }
+    },
+    "Mappings": [
+      {
+        "Binding": {
+          "Stage": "bioreactor",
+          "Model": "growth_titer"
+        },
+        "BatchIDs": [
+          "mab-01",
+          "mab-02",
+          "mab-03",
+          "mab-04",
+          "mab-05",
+          "mab-06",
+          "mab-07",
+          "mab-08",
+          "mab-09",
+          "mab-10",
+          "mab-11",
+          "mab-12",
+          "mab-13",
+          "mab-14",
+          "mab-15",
+          "mab-16",
+          "mab-17",
+          "mab-18",
+          "mab-19",
+          "mab-20",
+          "mab-21",
+          "mab-22"
+        ],
+        "Responses": {
+          "harvest_mass": {
+            "Table": "bioreactor",
+            "Column": "harvest_mass"
+          },
+          "harvest_volume": {
+            "Table": "bioreactor",
+            "Column": "harvest_volume"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "bioreactor",
+          "Model": "impurity_gen"
+        },
+        "BatchIDs": [
+          "mab-01",
+          "mab-02",
+          "mab-03",
+          "mab-04",
+          "mab-05",
+          "mab-06",
+          "mab-07",
+          "mab-08",
+          "mab-09",
+          "mab-10",
+          "mab-11",
+          "mab-12",
+          "mab-13",
+          "mab-14",
+          "mab-15",
+          "mab-16",
+          "mab-17",
+          "mab-18",
+          "mab-19",
+          "mab-20",
+          "mab-21",
+          "mab-22"
+        ],
+        "Responses": {
+          "hcp_load": {
+            "Table": "bioreactor",
+            "Column": "hcp_load"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "harvest_clarification",
+          "Model": "depth_filter"
+        },
+        "BatchIDs": [
+          "mab-01",
+          "mab-02",
+          "mab-03",
+          "mab-04",
+          "mab-05",
+          "mab-06",
+          "mab-07",
+          "mab-08",
+          "mab-09",
+          "mab-10",
+          "mab-11",
+          "mab-12",
+          "mab-13",
+          "mab-14",
+          "mab-15",
+          "mab-16",
+          "mab-17",
+          "mab-18",
+          "mab-19",
+          "mab-20",
+          "mab-21",
+          "mab-22"
+        ],
+        "Responses": {
+          "clarified_mass": {
+            "Table": "harvest_clarification",
+            "Column": "clarified_mass"
+          },
+          "post_clarification_hcp": {
+            "Table": "harvest_clarification",
+            "Column": "post_clarification_hcp"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "capture_prota",
+          "Model": "prota_column"
+        },
+        "BatchIDs": [
+          "mab-01",
+          "mab-02",
+          "mab-03",
+          "mab-04",
+          "mab-05",
+          "mab-06",
+          "mab-07",
+          "mab-08",
+          "mab-09",
+          "mab-10",
+          "mab-11",
+          "mab-12",
+          "mab-13",
+          "mab-14",
+          "mab-15",
+          "mab-16",
+          "mab-17",
+          "mab-18",
+          "mab-19",
+          "mab-20",
+          "mab-23",
+          "mab-24"
+        ],
+        "Responses": {
+          "eluate_mass": {
+            "Table": "capture_prota",
+            "Column": "eluate_mass"
+          },
+          "eluate_volume": {
+            "Table": "capture_prota",
+            "Column": "eluate_volume"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "capture_prota",
+          "Model": "hcp_clearance"
+        },
+        "BatchIDs": [
+          "mab-01",
+          "mab-02",
+          "mab-03",
+          "mab-04",
+          "mab-05",
+          "mab-06",
+          "mab-07",
+          "mab-08",
+          "mab-09",
+          "mab-10",
+          "mab-11",
+          "mab-12",
+          "mab-13",
+          "mab-14",
+          "mab-15",
+          "mab-16",
+          "mab-17",
+          "mab-18",
+          "mab-19",
+          "mab-20",
+          "mab-23",
+          "mab-24"
+        ],
+        "Responses": {
+          "eluate_hcp": {
+            "Table": "capture_prota",
+            "Column": "eluate_hcp"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "viral_inactivation",
+          "Model": "low_ph_hold"
+        },
+        "BatchIDs": [
+          "mab-01",
+          "mab-02",
+          "mab-03",
+          "mab-04",
+          "mab-05",
+          "mab-06",
+          "mab-07",
+          "mab-08",
+          "mab-09",
+          "mab-10",
+          "mab-11",
+          "mab-12",
+          "mab-13",
+          "mab-14",
+          "mab-15",
+          "mab-16",
+          "mab-17",
+          "mab-18",
+          "mab-19",
+          "mab-20",
+          "mab-23",
+          "mab-24"
+        ],
+        "Responses": {
+          "vi_mass": {
+            "Table": "viral_inactivation",
+            "Column": "vi_mass"
+          },
+          "aggregate_pct": {
+            "Table": "viral_inactivation",
+            "Column": "aggregate_pct"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "polish_iex",
+          "Model": "mass_recovery"
+        },
+        "BatchIDs": [
+          "mab-01",
+          "mab-02",
+          "mab-03",
+          "mab-04",
+          "mab-05",
+          "mab-06",
+          "mab-07",
+          "mab-08",
+          "mab-09",
+          "mab-10",
+          "mab-11",
+          "mab-12",
+          "mab-13",
+          "mab-14",
+          "mab-15",
+          "mab-16",
+          "mab-17",
+          "mab-18",
+          "mab-19",
+          "mab-20",
+          "mab-23",
+          "mab-24"
+        ],
+        "Responses": {
+          "polished_mass": {
+            "Table": "polish_iex",
+            "Column": "polished_mass"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "polish_iex",
+          "Model": "impurity_polish"
+        },
+        "BatchIDs": [
+          "mab-01",
+          "mab-02",
+          "mab-03",
+          "mab-04",
+          "mab-05",
+          "mab-06",
+          "mab-07",
+          "mab-08",
+          "mab-09",
+          "mab-10",
+          "mab-11",
+          "mab-12",
+          "mab-13",
+          "mab-14",
+          "mab-15",
+          "mab-16",
+          "mab-17",
+          "mab-18",
+          "mab-19",
+          "mab-20",
+          "mab-23",
+          "mab-24"
+        ],
+        "Responses": {
+          "residual_hcp": {
+            "Table": "polish_iex",
+            "Column": "residual_hcp"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "formulation",
+          "Model": "ufdf_release"
+        },
+        "BatchIDs": [
+          "mab-01",
+          "mab-02",
+          "mab-03",
+          "mab-04",
+          "mab-05",
+          "mab-06",
+          "mab-07",
+          "mab-08",
+          "mab-09",
+          "mab-10",
+          "mab-11",
+          "mab-12",
+          "mab-13",
+          "mab-14",
+          "mab-15",
+          "mab-16",
+          "mab-17",
+          "mab-18",
+          "mab-19",
+          "mab-20",
+          "mab-23",
+          "mab-24"
+        ],
+        "Responses": {
+          "final_drug_mass": {
+            "Table": "formulation",
+            "Column": "final_drug_mass"
+          },
+          "release_purity": {
+            "Table": "formulation",
+            "Column": "release_purity"
+          }
+        },
+        "Connection": "reference"
+      }
+    ],
+    "Replicates": 100,
+    "RootSeed": 42
+  },
+  "Scenarios": [
+    {
+      "IDs": [
+        "commercial-nominal",
+        "high-titer-feed"
+      ],
+      "Columns": [
+        {
+          "Name": "seed_density",
+          "Unit": "1e6/mL",
+          "Values": [
+            0.38,
+            0.44
+          ]
+        },
+        {
+          "Name": "feed_glucose",
+          "Unit": "g/L",
+          "Values": [
+            6.2,
+            8.4
+          ]
+        },
+        {
+          "Name": "temperature",
+          "Unit": "\u00b0C",
+          "Values": [
+            36.5,
+            36.2
+          ]
+        },
+        {
+          "Name": "filter_pressure",
+          "Unit": "bar",
+          "Values": [
+            1.6,
+            1.8
+          ]
+        },
+        {
+          "Name": "resin_cycles",
+          "Unit": "cycles",
+          "Values": [
+            45.0,
+            50.0
+          ]
+        },
+        {
+          "Name": "hold_ph",
+          "Unit": "pH",
+          "Values": [
+            3.55,
+            3.55
+          ]
+        },
+        {
+          "Name": "salt_mM",
+          "Unit": "mM",
+          "Values": [
+            85.0,
+            95.0
+          ]
+        }
+      ]
+    },
+    {
+      "IDs": [
+        "aged-resin-low-ph",
+        "fresh-resin-nominal"
+      ],
+      "Columns": [
+        {
+          "Name": "seed_density",
+          "Unit": "1e6/mL",
+          "Values": [
+            0.4,
+            0.4
+          ]
+        },
+        {
+          "Name": "feed_glucose",
+          "Unit": "g/L",
+          "Values": [
+            7.0,
+            7.0
+          ]
+        },
+        {
+          "Name": "temperature",
+          "Unit": "\u00b0C",
+          "Values": [
+            37.2,
+            36.4
+          ]
+        },
+        {
+          "Name": "filter_pressure",
+          "Unit": "bar",
+          "Values": [
+            2.2,
+            1.5
+          ]
+        },
+        {
+          "Name": "resin_cycles",
+          "Unit": "cycles",
+          "Values": [
+            115.0,
+            18.0
+          ]
+        },
+        {
+          "Name": "hold_ph",
+          "Unit": "pH",
+          "Values": [
+            3.38,
+            3.65
+          ]
+        },
+        {
+          "Name": "salt_mM",
+          "Unit": "mM",
+          "Values": [
+            60.0,
+            100.0
+          ]
+        }
+      ]
+    },
+    {
+      "IDs": [
+        "doe-low-salt",
+        "doe-mid-salt",
+        "doe-high-salt"
+      ],
+      "Columns": [
+        {
+          "Name": "seed_density",
+          "Unit": "1e6/mL",
+          "Values": [
+            0.36,
+            0.4,
+            0.43
+          ]
+        },
+        {
+          "Name": "feed_glucose",
+          "Unit": "g/L",
+          "Values": [
+            5.5,
+            7.0,
+            8.2
+          ]
+        },
+        {
+          "Name": "temperature",
+          "Unit": "\u00b0C",
+          "Values": [
+            36.4,
+            36.4,
+            36.4
+          ]
+        },
+        {
+          "Name": "filter_pressure",
+          "Unit": "bar",
+          "Values": [
+            1.7,
+            1.7,
+            1.7
+          ]
+        },
+        {
+          "Name": "resin_cycles",
+          "Unit": "cycles",
+          "Values": [
+            55.0,
+            55.0,
+            55.0
+          ]
+        },
+        {
+          "Name": "hold_ph",
+          "Unit": "pH",
+          "Values": [
+            3.52,
+            3.52,
+            3.52
+          ]
+        },
+        {
+          "Name": "salt_mM",
+          "Unit": "mM",
+          "Values": [
+            50.0,
+            85.0,
+            120.0
+          ]
+        }
+      ]
+    }
+  ]
+}

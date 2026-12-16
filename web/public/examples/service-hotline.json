@@ -1,0 +1,1675 @@
+{
+  "Spec": {
+    "version": "v1",
+    "stages": [
+      {
+        "id": "ivr_routing",
+        "inputs": [
+          "queue_depth",
+          "issue_complexity",
+          "agent_staffing"
+        ],
+        "outputs": [
+          "ivr_wait_min",
+          "misroute_risk"
+        ],
+        "models": [
+          {
+            "id": "ivr_queue",
+            "modelRef": "linear-3x2/v1",
+            "inputs": {
+              "x1": "queue_depth",
+              "x2": "issue_complexity",
+              "x3": "agent_staffing"
+            },
+            "outputs": {
+              "y1": "ivr_wait_min",
+              "y2": "misroute_risk"
+            }
+          }
+        ]
+      },
+      {
+        "id": "tier1_support",
+        "inputs": [
+          "ivr_wait_min",
+          "misroute_risk",
+          "issue_complexity",
+          "agent_experience"
+        ],
+        "outputs": [
+          "t1_handle_min",
+          "t1_hold_min"
+        ],
+        "models": [
+          {
+            "id": "t1_handling",
+            "modelRef": "linear-3/v1",
+            "inputs": {
+              "x1": "misroute_risk",
+              "x2": "issue_complexity",
+              "x3": "agent_experience"
+            },
+            "outputs": {
+              "y": "t1_handle_min"
+            }
+          },
+          {
+            "id": "t1_hold",
+            "modelRef": "linear-2/v1",
+            "inputs": {
+              "x1": "ivr_wait_min",
+              "x2": "issue_complexity"
+            },
+            "outputs": {
+              "y": "t1_hold_min"
+            }
+          }
+        ]
+      },
+      {
+        "id": "escalation_queue",
+        "inputs": [
+          "prior_wait_min",
+          "t1_handle_min",
+          "specialist_load"
+        ],
+        "outputs": [
+          "t2_wait_min",
+          "customer_frustration"
+        ],
+        "models": [
+          {
+            "id": "t2_wait",
+            "modelRef": "linear-2/v1",
+            "inputs": {
+              "x1": "t1_handle_min",
+              "x2": "specialist_load"
+            },
+            "outputs": {
+              "y": "t2_wait_min"
+            }
+          },
+          {
+            "id": "frustration_build",
+            "modelRef": "quadratic/v1",
+            "inputs": {
+              "x": "prior_wait_min"
+            },
+            "outputs": {
+              "y": "customer_frustration"
+            }
+          }
+        ]
+      },
+      {
+        "id": "tier2_specialist",
+        "inputs": [
+          "customer_frustration",
+          "agent_hold_total",
+          "specialist_skill"
+        ],
+        "outputs": [
+          "t2_handle_min",
+          "resolution_quality"
+        ],
+        "models": [
+          {
+            "id": "t2_resolution",
+            "modelRef": "linear-3x2/v1",
+            "inputs": {
+              "x1": "customer_frustration",
+              "x2": "agent_hold_total",
+              "x3": "specialist_skill"
+            },
+            "outputs": {
+              "y1": "t2_handle_min",
+              "y2": "resolution_quality"
+            }
+          }
+        ]
+      },
+      {
+        "id": "resolution_survey",
+        "inputs": [
+          "early_wait_min",
+          "t2_handle_min",
+          "resolution_quality",
+          "customer_frustration"
+        ],
+        "outputs": [
+          "csat_score",
+          "expected_followup_min"
+        ],
+        "models": [
+          {
+            "id": "csat_model",
+            "modelRef": "linear-3/v1",
+            "inputs": {
+              "x1": "early_wait_min",
+              "x2": "resolution_quality",
+              "x3": "customer_frustration"
+            },
+            "outputs": {
+              "y": "csat_score"
+            }
+          },
+          {
+            "id": "recontact_time",
+            "modelRef": "linear-2/v1",
+            "inputs": {
+              "x1": "t2_handle_min",
+              "x2": "resolution_quality"
+            },
+            "outputs": {
+              "y": "expected_followup_min"
+            }
+          }
+        ]
+      }
+    ],
+    "transforms": [
+      {
+        "id": "fwd_ivr_wait",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "ivr_routing",
+            "port": "ivr_wait_min"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "tier1_support",
+              "port": "ivr_wait_min"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_misroute",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "ivr_routing",
+            "port": "misroute_risk"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "tier1_support",
+              "port": "misroute_risk"
+            }
+          ]
+        }
+      },
+      {
+        "id": "cumulative_wait_t1",
+        "operation": "sum/v1",
+        "sources": {
+          "a": {
+            "stage": "ivr_routing",
+            "port": "ivr_wait_min"
+          },
+          "b": {
+            "stage": "tier1_support",
+            "port": "t1_hold_min"
+          }
+        },
+        "targets": {
+          "total": [
+            {
+              "stage": "escalation_queue",
+              "port": "prior_wait_min"
+            },
+            {
+              "stage": "resolution_survey",
+              "port": "early_wait_min"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_t1_handle",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "tier1_support",
+            "port": "t1_handle_min"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "escalation_queue",
+              "port": "t1_handle_min"
+            }
+          ]
+        }
+      },
+      {
+        "id": "agent_hold_total",
+        "operation": "sum/v1",
+        "sources": {
+          "a": {
+            "stage": "tier1_support",
+            "port": "t1_hold_min"
+          },
+          "b": {
+            "stage": "escalation_queue",
+            "port": "t2_wait_min"
+          }
+        },
+        "targets": {
+          "total": [
+            {
+              "stage": "tier2_specialist",
+              "port": "agent_hold_total"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_frustration",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "escalation_queue",
+            "port": "customer_frustration"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "tier2_specialist",
+              "port": "customer_frustration"
+            },
+            {
+              "stage": "resolution_survey",
+              "port": "customer_frustration"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_t2_handle",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "tier2_specialist",
+            "port": "t2_handle_min"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "resolution_survey",
+              "port": "t2_handle_min"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fwd_res_quality",
+        "operation": "identity/v1",
+        "sources": {
+          "v": {
+            "stage": "tier2_specialist",
+            "port": "resolution_quality"
+          }
+        },
+        "targets": {
+          "v": [
+            {
+              "stage": "resolution_survey",
+              "port": "resolution_quality"
+            }
+          ]
+        }
+      }
+    ],
+    "externalInputs": {
+      "queue_depth": [
+        {
+          "stage": "ivr_routing",
+          "port": "queue_depth"
+        }
+      ],
+      "issue_complexity": [
+        {
+          "stage": "ivr_routing",
+          "port": "issue_complexity"
+        },
+        {
+          "stage": "tier1_support",
+          "port": "issue_complexity"
+        }
+      ],
+      "agent_staffing": [
+        {
+          "stage": "ivr_routing",
+          "port": "agent_staffing"
+        }
+      ],
+      "agent_experience": [
+        {
+          "stage": "tier1_support",
+          "port": "agent_experience"
+        }
+      ],
+      "specialist_load": [
+        {
+          "stage": "escalation_queue",
+          "port": "specialist_load"
+        }
+      ],
+      "specialist_skill": [
+        {
+          "stage": "tier2_specialist",
+          "port": "specialist_skill"
+        }
+      ]
+    }
+  },
+  "Dataset": {
+    "Name": "Customer hotline call journeys (IVR -> Tier 2 -> CSAT)",
+    "Tables": {
+      "frontline_context": {
+        "IDs": [
+          "call-01",
+          "call-02",
+          "call-03",
+          "call-04",
+          "call-05",
+          "call-06",
+          "call-07",
+          "call-08",
+          "call-09",
+          "call-10",
+          "call-11",
+          "call-12",
+          "call-13",
+          "call-14",
+          "call-15",
+          "call-16",
+          "call-17",
+          "call-18",
+          "call-19",
+          "call-20",
+          "call-21",
+          "call-22",
+          "call-23",
+          "call-24",
+          "call-25",
+          "call-26"
+        ],
+        "Columns": [
+          {
+            "Name": "queue_depth",
+            "Unit": "calls",
+            "Values": [
+              5.1696,
+              11.4286,
+              17.1578,
+              22.8442,
+              27.848,
+              33.1594,
+              39.773,
+              5.489,
+              12.2965,
+              17.4124,
+              22.0639,
+              28.5441,
+              34.4075,
+              38.5545,
+              5.8837,
+              11.1353,
+              17.3785,
+              22.8878,
+              28.7617,
+              33.3953,
+              38.7484,
+              5.3357,
+              10.9651,
+              17.4123,
+              21.8399,
+              28.3278
+            ]
+          },
+          {
+            "Name": "issue_complexity",
+            "Unit": "score",
+            "Values": [
+              1.4762,
+              5.4991,
+              9.2515,
+              4.0271,
+              8.1334,
+              2.8609,
+              6.7746,
+              1.4329,
+              5.216,
+              9.159,
+              4.1517,
+              7.8998,
+              2.7838,
+              6.672,
+              1.451,
+              5.3855,
+              9.1345,
+              4.182,
+              8.1882,
+              2.6335,
+              6.8312,
+              1.4199,
+              5.4722,
+              9.1946,
+              4.0666,
+              7.819
+            ]
+          },
+          {
+            "Name": "agent_staffing",
+            "Unit": "agents",
+            "Values": [
+              7.6418,
+              22.8994,
+              20.369,
+              17.3724,
+              13.7419,
+              10.7749,
+              7.5795,
+              22.746,
+              19.6527,
+              16.5784,
+              13.9678,
+              10.9803,
+              8.4712,
+              23.168,
+              19.8967,
+              16.792,
+              13.9168,
+              10.83,
+              7.6518,
+              23.2714,
+              20.289,
+              17.449,
+              13.8391,
+              11.3133,
+              7.6227,
+              22.9367
+            ]
+          },
+          {
+            "Name": "agent_experience",
+            "Unit": "yrs",
+            "Values": [
+              0.5178,
+              2.6997,
+              5.124,
+              7.2259,
+              1.6936,
+              4.0349,
+              6.1433,
+              0.4789,
+              2.6828,
+              5.0328,
+              7.3012,
+              1.5656,
+              3.9202,
+              6.15,
+              0.6792,
+              2.8269,
+              4.8687,
+              7.2475,
+              1.6024,
+              3.7516,
+              6.0438,
+              0.6995,
+              2.8234,
+              4.9249,
+              7.2544,
+              1.6371
+            ]
+          }
+        ]
+      },
+      "escalation_context": {
+        "IDs": [
+          "call-01",
+          "call-02",
+          "call-03",
+          "call-04",
+          "call-05",
+          "call-06",
+          "call-07",
+          "call-08",
+          "call-09",
+          "call-10",
+          "call-11",
+          "call-12",
+          "call-13",
+          "call-14",
+          "call-15",
+          "call-16",
+          "call-17",
+          "call-18",
+          "call-19",
+          "call-20",
+          "call-21",
+          "call-22",
+          "call-23",
+          "call-24",
+          "call-27",
+          "call-28"
+        ],
+        "Columns": [
+          {
+            "Name": "specialist_load",
+            "Unit": "calls",
+            "Values": [
+              2.1213,
+              9.6626,
+              17.2236,
+              7.2977,
+              15.2552,
+              4.9376,
+              12.437,
+              1.8105,
+              9.5172,
+              17.7504,
+              6.8695,
+              14.6242,
+              4.4666,
+              12.2537,
+              1.8624,
+              9.8395,
+              17.5194,
+              7.5225,
+              14.9036,
+              4.8615,
+              12.0226,
+              1.8722,
+              9.8182,
+              17.4044,
+              6.8009,
+              14.676
+            ]
+          },
+          {
+            "Name": "specialist_skill",
+            "Unit": "yrs",
+            "Values": [
+              1.9321,
+              8.9653,
+              7.5576,
+              6.1207,
+              4.9414,
+              3.4215,
+              2.1939,
+              8.8155,
+              7.538,
+              6.0537,
+              4.6242,
+              3.3856,
+              1.8372,
+              8.8647,
+              7.4827,
+              6.1073,
+              4.9159,
+              3.3197,
+              1.9774,
+              9.0119,
+              7.7597,
+              6.152,
+              4.6589,
+              3.596,
+              2.1055,
+              8.8345
+            ]
+          }
+        ]
+      },
+      "ivr_routing": {
+        "IDs": [
+          "call-01",
+          "call-02",
+          "call-03",
+          "call-04",
+          "call-05",
+          "call-06",
+          "call-07",
+          "call-08",
+          "call-09",
+          "call-10",
+          "call-11",
+          "call-12",
+          "call-13",
+          "call-14",
+          "call-15",
+          "call-16",
+          "call-17",
+          "call-18",
+          "call-19",
+          "call-20",
+          "call-21",
+          "call-22",
+          "call-23",
+          "call-24",
+          "call-25",
+          "call-26",
+          "call-27",
+          "call-28"
+        ],
+        "Columns": [
+          {
+            "Name": "ivr_wait_min",
+            "Unit": "min",
+            "Values": [
+              2.9639,
+              3.9609,
+              7.677,
+              7.3729,
+              11.6856,
+              10.6945,
+              14.2759,
+              2.2606,
+              4.6847,
+              9.1401,
+              8.6518,
+              11.1125,
+              11.171,
+              11.7627,
+              1.6524,
+              5.688,
+              8.9707,
+              7.8688,
+              12.6053,
+              8.3444,
+              12.5664,
+              2.4005,
+              5.4808,
+              9.0118,
+              8.4927,
+              9.6658,
+              1.8,
+              3.2
+            ]
+          },
+          {
+            "Name": "misroute_risk",
+            "Unit": "score",
+            "Values": [
+              1.9501,
+              3.9004,
+              6.6423,
+              3.4483,
+              6.5223,
+              3.9917,
+              6.865,
+              1.0999,
+              3.6003,
+              7.0744,
+              4.1577,
+              6.4781,
+              3.7019,
+              5.4306,
+              1.2683,
+              4.3918,
+              7.4214,
+              4.6113,
+              7.259,
+              3.0943,
+              5.7975,
+              1.4917,
+              4.3569,
+              7.0714,
+              4.2819,
+              6.6139,
+              2.0,
+              2.8
+            ]
+          }
+        ]
+      },
+      "tier1_support": {
+        "IDs": [
+          "call-01",
+          "call-02",
+          "call-03",
+          "call-04",
+          "call-05",
+          "call-06",
+          "call-07",
+          "call-08",
+          "call-09",
+          "call-10",
+          "call-11",
+          "call-12",
+          "call-13",
+          "call-14",
+          "call-15",
+          "call-16",
+          "call-17",
+          "call-18",
+          "call-19",
+          "call-20",
+          "call-21",
+          "call-22",
+          "call-23",
+          "call-24",
+          "call-25",
+          "call-26",
+          "call-27",
+          "call-28"
+        ],
+        "Columns": [
+          {
+            "Name": "t1_handle_min",
+            "Unit": "min",
+            "Values": [
+              8.6671,
+              15.774,
+              22.7854,
+              9.5891,
+              24.1808,
+              10.8549,
+              19.1309,
+              7.8468,
+              13.8687,
+              24.1293,
+              10.8895,
+              23.7596,
+              11.5365,
+              17.4071,
+              7.2645,
+              16.3531,
+              23.6611,
+              10.9115,
+              26.5125,
+              9.8594,
+              18.5114,
+              8.4422,
+              16.4689,
+              23.6018,
+              11.1074,
+              24.3666,
+              6.5,
+              9.2
+            ]
+          },
+          {
+            "Name": "t1_hold_min",
+            "Unit": "min",
+            "Values": [
+              3.2434,
+              7.6617,
+              11.5119,
+              6.617,
+              12.2674,
+              6.9661,
+              10.9088,
+              3.0255,
+              7.2637,
+              11.5003,
+              7.9702,
+              10.9938,
+              7.1131,
+              10.356,
+              3.1479,
+              7.7047,
+              11.925,
+              7.1892,
+              12.2891,
+              6.1556,
+              10.5312,
+              2.7147,
+              7.217,
+              12.3921,
+              7.3064,
+              11.7274,
+              2.4,
+              4.1
+            ]
+          }
+        ]
+      },
+      "escalation_queue": {
+        "IDs": [
+          "call-01",
+          "call-02",
+          "call-03",
+          "call-04",
+          "call-05",
+          "call-06",
+          "call-07",
+          "call-08",
+          "call-09",
+          "call-10",
+          "call-11",
+          "call-12",
+          "call-13",
+          "call-14",
+          "call-15",
+          "call-16",
+          "call-17",
+          "call-18",
+          "call-19",
+          "call-20",
+          "call-21",
+          "call-22",
+          "call-23",
+          "call-24",
+          "call-27",
+          "call-28"
+        ],
+        "Columns": [
+          {
+            "Name": "t2_wait_min",
+            "Unit": "min",
+            "Values": [
+              6.1508,
+              15.5149,
+              24.9688,
+              11.2431,
+              23.255,
+              9.7781,
+              18.7209,
+              6.0849,
+              14.1115,
+              25.5853,
+              12.1,
+              22.0816,
+              9.7274,
+              17.8766,
+              5.2118,
+              15.6525,
+              25.1376,
+              11.4486,
+              23.2322,
+              9.2259,
+              18.3662,
+              5.4676,
+              16.0783,
+              25.3711,
+              10.3179,
+              18.9585
+            ]
+          },
+          {
+            "Name": "customer_frustration",
+            "Unit": "score",
+            "Values": [
+              3.1104,
+              5.6124,
+              10.6386,
+              7.3945,
+              16.0383,
+              9.3331,
+              16.0589,
+              2.5337,
+              6.2791,
+              12.3747,
+              8.6423,
+              13.4505,
+              10.5254,
+              13.5458,
+              2.7713,
+              6.7865,
+              12.711,
+              8.5595,
+              15.9784,
+              7.643,
+              14.8444,
+              2.5601,
+              5.6851,
+              12.3206,
+              2.4339,
+              3.1392
+            ]
+          }
+        ]
+      },
+      "tier2_specialist": {
+        "IDs": [
+          "call-01",
+          "call-02",
+          "call-03",
+          "call-04",
+          "call-05",
+          "call-06",
+          "call-07",
+          "call-08",
+          "call-09",
+          "call-10",
+          "call-11",
+          "call-12",
+          "call-13",
+          "call-14",
+          "call-15",
+          "call-16",
+          "call-17",
+          "call-18",
+          "call-19",
+          "call-20",
+          "call-21",
+          "call-22",
+          "call-23",
+          "call-24",
+          "call-27",
+          "call-28"
+        ],
+        "Columns": [
+          {
+            "Name": "t2_handle_min",
+            "Unit": "min",
+            "Values": [
+              11.4981,
+              17.2585,
+              27.9693,
+              16.9316,
+              35.1356,
+              20.6201,
+              34.8319,
+              7.1708,
+              19.3129,
+              30.8995,
+              19.8904,
+              33.7404,
+              22.7607,
+              27.2427,
+              7.889,
+              19.7716,
+              32.4146,
+              20.7317,
+              37.3309,
+              14.99,
+              31.0853,
+              7.8037,
+              19.8848,
+              33.6877,
+              12.6146,
+              14.0408
+            ]
+          },
+          {
+            "Name": "resolution_quality",
+            "Unit": "score",
+            "Values": [
+              5.7183,
+              7.6683,
+              4.5207,
+              6.3193,
+              2.0359,
+              3.727,
+              1.0996,
+              8.9526,
+              6.8369,
+              3.3678,
+              4.8353,
+              2.1337,
+              3.0352,
+              4.7772,
+              8.0425,
+              5.697,
+              2.9835,
+              4.0789,
+              0.6935,
+              7.7456,
+              3.9165,
+              7.6123,
+              5.8853,
+              1.7083,
+              5.4584,
+              8.6126
+            ]
+          }
+        ]
+      },
+      "resolution_survey": {
+        "IDs": [
+          "call-01",
+          "call-02",
+          "call-03",
+          "call-04",
+          "call-05",
+          "call-06",
+          "call-07",
+          "call-08",
+          "call-09",
+          "call-10",
+          "call-11",
+          "call-12",
+          "call-13",
+          "call-14",
+          "call-15",
+          "call-16",
+          "call-17",
+          "call-18",
+          "call-19",
+          "call-20",
+          "call-21",
+          "call-22",
+          "call-23",
+          "call-24",
+          "call-27",
+          "call-28"
+        ],
+        "Columns": [
+          {
+            "Name": "csat_score",
+            "Unit": "pts",
+            "Values": [
+              71.5299,
+              70.892,
+              35.1856,
+              56.6971,
+              1.0433,
+              33.679,
+              -8.5185,
+              92.3176,
+              64.104,
+              22.7736,
+              41.8043,
+              8.0097,
+              24.7195,
+              24.6772,
+              86.37,
+              53.1281,
+              16.9912,
+              39.8709,
+              -9.0913,
+              65.6597,
+              15.0176,
+              84.3316,
+              58.5185,
+              12.9221,
+              75.2106,
+              86.8823
+            ]
+          },
+          {
+            "Name": "expected_followup_min",
+            "Unit": "min",
+            "Values": [
+              12.0099,
+              12.9322,
+              23.6592,
+              14.8856,
+              29.6522,
+              19.7071,
+              32.1296,
+              5.2389,
+              15.9154,
+              25.4725,
+              19.0371,
+              29.2616,
+              22.1332,
+              22.5205,
+              7.2009,
+              17.3299,
+              27.6345,
+              20.1739,
+              34.3102,
+              12.049,
+              24.94,
+              8.2745,
+              17.4296,
+              30.3382,
+              13.3046,
+              11.2471
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "Training": {
+    "DatasetID": "",
+    "ExternalInputs": {
+      "queue_depth": {
+        "Table": "frontline_context",
+        "Column": "queue_depth"
+      },
+      "issue_complexity": {
+        "Table": "frontline_context",
+        "Column": "issue_complexity"
+      },
+      "agent_staffing": {
+        "Table": "frontline_context",
+        "Column": "agent_staffing"
+      },
+      "agent_experience": {
+        "Table": "frontline_context",
+        "Column": "agent_experience"
+      },
+      "specialist_load": {
+        "Table": "escalation_context",
+        "Column": "specialist_load"
+      },
+      "specialist_skill": {
+        "Table": "escalation_context",
+        "Column": "specialist_skill"
+      }
+    },
+    "Mappings": [
+      {
+        "Binding": {
+          "Stage": "ivr_routing",
+          "Model": "ivr_queue"
+        },
+        "BatchIDs": [
+          "call-01",
+          "call-02",
+          "call-03",
+          "call-04",
+          "call-05",
+          "call-06",
+          "call-07",
+          "call-08",
+          "call-09",
+          "call-10",
+          "call-11",
+          "call-12",
+          "call-13",
+          "call-14",
+          "call-15",
+          "call-16",
+          "call-17",
+          "call-18",
+          "call-19",
+          "call-20",
+          "call-21",
+          "call-22",
+          "call-23",
+          "call-24",
+          "call-25",
+          "call-26"
+        ],
+        "Responses": {
+          "ivr_wait_min": {
+            "Table": "ivr_routing",
+            "Column": "ivr_wait_min"
+          },
+          "misroute_risk": {
+            "Table": "ivr_routing",
+            "Column": "misroute_risk"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "tier1_support",
+          "Model": "t1_handling"
+        },
+        "BatchIDs": [
+          "call-01",
+          "call-02",
+          "call-03",
+          "call-04",
+          "call-05",
+          "call-06",
+          "call-07",
+          "call-08",
+          "call-09",
+          "call-10",
+          "call-11",
+          "call-12",
+          "call-13",
+          "call-14",
+          "call-15",
+          "call-16",
+          "call-17",
+          "call-18",
+          "call-19",
+          "call-20",
+          "call-21",
+          "call-22",
+          "call-23",
+          "call-24",
+          "call-25",
+          "call-26"
+        ],
+        "Responses": {
+          "t1_handle_min": {
+            "Table": "tier1_support",
+            "Column": "t1_handle_min"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "tier1_support",
+          "Model": "t1_hold"
+        },
+        "BatchIDs": [
+          "call-01",
+          "call-02",
+          "call-03",
+          "call-04",
+          "call-05",
+          "call-06",
+          "call-07",
+          "call-08",
+          "call-09",
+          "call-10",
+          "call-11",
+          "call-12",
+          "call-13",
+          "call-14",
+          "call-15",
+          "call-16",
+          "call-17",
+          "call-18",
+          "call-19",
+          "call-20",
+          "call-21",
+          "call-22",
+          "call-23",
+          "call-24",
+          "call-25",
+          "call-26"
+        ],
+        "Responses": {
+          "t1_hold_min": {
+            "Table": "tier1_support",
+            "Column": "t1_hold_min"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "escalation_queue",
+          "Model": "t2_wait"
+        },
+        "BatchIDs": [
+          "call-01",
+          "call-02",
+          "call-03",
+          "call-04",
+          "call-05",
+          "call-06",
+          "call-07",
+          "call-08",
+          "call-09",
+          "call-10",
+          "call-11",
+          "call-12",
+          "call-13",
+          "call-14",
+          "call-15",
+          "call-16",
+          "call-17",
+          "call-18",
+          "call-19",
+          "call-20",
+          "call-21",
+          "call-22",
+          "call-23",
+          "call-24",
+          "call-27",
+          "call-28"
+        ],
+        "Responses": {
+          "t2_wait_min": {
+            "Table": "escalation_queue",
+            "Column": "t2_wait_min"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "escalation_queue",
+          "Model": "frustration_build"
+        },
+        "BatchIDs": [
+          "call-01",
+          "call-02",
+          "call-03",
+          "call-04",
+          "call-05",
+          "call-06",
+          "call-07",
+          "call-08",
+          "call-09",
+          "call-10",
+          "call-11",
+          "call-12",
+          "call-13",
+          "call-14",
+          "call-15",
+          "call-16",
+          "call-17",
+          "call-18",
+          "call-19",
+          "call-20",
+          "call-21",
+          "call-22",
+          "call-23",
+          "call-24",
+          "call-27",
+          "call-28"
+        ],
+        "Responses": {
+          "customer_frustration": {
+            "Table": "escalation_queue",
+            "Column": "customer_frustration"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "tier2_specialist",
+          "Model": "t2_resolution"
+        },
+        "BatchIDs": [
+          "call-01",
+          "call-02",
+          "call-03",
+          "call-04",
+          "call-05",
+          "call-06",
+          "call-07",
+          "call-08",
+          "call-09",
+          "call-10",
+          "call-11",
+          "call-12",
+          "call-13",
+          "call-14",
+          "call-15",
+          "call-16",
+          "call-17",
+          "call-18",
+          "call-19",
+          "call-20",
+          "call-21",
+          "call-22",
+          "call-23",
+          "call-24",
+          "call-27",
+          "call-28"
+        ],
+        "Responses": {
+          "t2_handle_min": {
+            "Table": "tier2_specialist",
+            "Column": "t2_handle_min"
+          },
+          "resolution_quality": {
+            "Table": "tier2_specialist",
+            "Column": "resolution_quality"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "resolution_survey",
+          "Model": "csat_model"
+        },
+        "BatchIDs": [
+          "call-01",
+          "call-02",
+          "call-03",
+          "call-04",
+          "call-05",
+          "call-06",
+          "call-07",
+          "call-08",
+          "call-09",
+          "call-10",
+          "call-11",
+          "call-12",
+          "call-13",
+          "call-14",
+          "call-15",
+          "call-16",
+          "call-17",
+          "call-18",
+          "call-19",
+          "call-20",
+          "call-21",
+          "call-22",
+          "call-23",
+          "call-24",
+          "call-27",
+          "call-28"
+        ],
+        "Responses": {
+          "csat_score": {
+            "Table": "resolution_survey",
+            "Column": "csat_score"
+          }
+        },
+        "Connection": "reference"
+      },
+      {
+        "Binding": {
+          "Stage": "resolution_survey",
+          "Model": "recontact_time"
+        },
+        "BatchIDs": [
+          "call-01",
+          "call-02",
+          "call-03",
+          "call-04",
+          "call-05",
+          "call-06",
+          "call-07",
+          "call-08",
+          "call-09",
+          "call-10",
+          "call-11",
+          "call-12",
+          "call-13",
+          "call-14",
+          "call-15",
+          "call-16",
+          "call-17",
+          "call-18",
+          "call-19",
+          "call-20",
+          "call-21",
+          "call-22",
+          "call-23",
+          "call-24",
+          "call-27",
+          "call-28"
+        ],
+        "Responses": {
+          "expected_followup_min": {
+            "Table": "resolution_survey",
+            "Column": "expected_followup_min"
+          }
+        },
+        "Connection": "reference"
+      }
+    ],
+    "Replicates": 100,
+    "RootSeed": 42
+  },
+  "Scenarios": [
+    {
+      "IDs": [
+        "calm-tuesday-call",
+        "monday-peak-outage"
+      ],
+      "Columns": [
+        {
+          "Name": "queue_depth",
+          "Unit": "calls",
+          "Values": [
+            9.0,
+            36.0
+          ]
+        },
+        {
+          "Name": "issue_complexity",
+          "Unit": "score",
+          "Values": [
+            3.2,
+            8.2
+          ]
+        },
+        {
+          "Name": "agent_staffing",
+          "Unit": "agents",
+          "Values": [
+            20.0,
+            10.0
+          ]
+        },
+        {
+          "Name": "agent_experience",
+          "Unit": "yrs",
+          "Values": [
+            4.5,
+            2.0
+          ]
+        },
+        {
+          "Name": "specialist_load",
+          "Unit": "calls",
+          "Values": [
+            4.0,
+            15.0
+          ]
+        },
+        {
+          "Name": "specialist_skill",
+          "Unit": "yrs",
+          "Values": [
+            6.5,
+            4.5
+          ]
+        }
+      ]
+    },
+    {
+      "IDs": [
+        "veteran-tier1",
+        "new-hire-tier1"
+      ],
+      "Columns": [
+        {
+          "Name": "queue_depth",
+          "Unit": "calls",
+          "Values": [
+            22.0,
+            22.0
+          ]
+        },
+        {
+          "Name": "issue_complexity",
+          "Unit": "score",
+          "Values": [
+            7.0,
+            7.0
+          ]
+        },
+        {
+          "Name": "agent_staffing",
+          "Unit": "agents",
+          "Values": [
+            14.0,
+            14.0
+          ]
+        },
+        {
+          "Name": "agent_experience",
+          "Unit": "yrs",
+          "Values": [
+            6.8,
+            0.9
+          ]
+        },
+        {
+          "Name": "specialist_load",
+          "Unit": "calls",
+          "Values": [
+            8.0,
+            8.0
+          ]
+        },
+        {
+          "Name": "specialist_skill",
+          "Unit": "yrs",
+          "Values": [
+            5.5,
+            5.5
+          ]
+        }
+      ]
+    },
+    {
+      "IDs": [
+        "lean-staffing",
+        "balanced-staffing",
+        "premium-staffing"
+      ],
+      "Columns": [
+        {
+          "Name": "queue_depth",
+          "Unit": "calls",
+          "Values": [
+            28.0,
+            28.0,
+            28.0
+          ]
+        },
+        {
+          "Name": "issue_complexity",
+          "Unit": "score",
+          "Values": [
+            6.0,
+            6.0,
+            6.0
+          ]
+        },
+        {
+          "Name": "agent_staffing",
+          "Unit": "agents",
+          "Values": [
+            9.0,
+            15.0,
+            22.0
+          ]
+        },
+        {
+          "Name": "agent_experience",
+          "Unit": "yrs",
+          "Values": [
+            3.5,
+            3.5,
+            3.5
+          ]
+        },
+        {
+          "Name": "specialist_load",
+          "Unit": "calls",
+          "Values": [
+            12.0,
+            8.0,
+            4.0
+          ]
+        },
+        {
+          "Name": "specialist_skill",
+          "Unit": "yrs",
+          "Values": [
+            3.0,
+            5.5,
+            8.5
+          ]
+        }
+      ]
+    }
+  ]
+}

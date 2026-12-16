@@ -1,0 +1,457 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/Luk13Mad/cadts/internal/config"
+	"github.com/Luk13Mad/cadts/internal/model"
+	"github.com/Luk13Mad/cadts/internal/process"
+	"github.com/Luk13Mad/cadts/internal/reference"
+	"github.com/Luk13Mad/cadts/internal/remote"
+	"github.com/Luk13Mad/cadts/internal/workbench"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := runCommand(ctx, os.Args[1:], os.Getenv, nil); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func runCommand(ctx context.Context, args []string, getenv func(string) string, onReady func(string)) error {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	subcommand := string(config.RoleLocal)
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		subcommand = args[0]
+		args = args[1:]
+	}
+	switch config.Role(subcommand) {
+	case config.RoleLocal:
+		return runLocal(ctx, args, getenv, onReady)
+	case config.RoleAPI:
+		return runAPI(ctx, args, getenv, onReady)
+	case config.RoleWorker:
+		return runWorker(ctx, args, getenv, onReady)
+	case config.RoleReferenceProvider:
+		return runReferenceProvider(ctx, args, getenv, onReady)
+	case config.RoleMigrate:
+		return runMigrate(args, getenv)
+	default:
+		return fmt.Errorf("unknown subcommand %q (expected local, api, worker, reference-provider, or migrate)", subcommand)
+	}
+}
+
+type commonFlags struct {
+	configPath   string
+	dataDir      string
+	listen       string
+	providerURL  string
+	connectionID string
+	catalogPath  string
+}
+
+func registerCommonFlags(fs *flag.FlagSet, defaults config.Config) *commonFlags {
+	f := &commonFlags{}
+	fs.StringVar(&f.configPath, "config", "", "optional JSON startup config file")
+	fs.StringVar(&f.dataDir, "data", "", "local workspace directory (overrides config paths)")
+	fs.StringVar(&f.listen, "listen", defaults.Listen.Address, "HTTP listen address")
+	fs.StringVar(&f.providerURL, "provider-url", "", "optional external provider URL")
+	fs.StringVar(&f.connectionID, "connection-id", "", "stable identity for the external artifact namespace")
+	fs.StringVar(&f.catalogPath, "catalog", defaults.Catalog.Path, "optional external provider catalog JSON")
+	return f
+}
+
+func (f *commonFlags) applyTo(fs *flag.FlagSet, cfg *config.Config, getenv func(string) string) {
+	visited := make(map[string]bool)
+	fs.Visit(func(fl *flag.Flag) { visited[fl.Name] = true })
+	if visited["data"] && f.dataDir != "" {
+		cfg.Database.LocalStateDir = filepath.Join(f.dataDir, "state")
+		cfg.Storage.LocalDir = filepath.Join(f.dataDir, "fits")
+	}
+	if visited["listen"] && f.listen != "" {
+		cfg.Listen.Address = f.listen
+	}
+	if visited["catalog"] {
+		cfg.Catalog.Path = f.catalogPath
+	}
+	if f.providerURL != "" {
+		connID := f.connectionID
+		if connID == "" {
+			connID = "reference"
+		}
+		entry := cfg.Providers[connID]
+		entry.Endpoint = f.providerURL
+		entry.AllowLoopbackHTTP = true
+		if entry.Audience == "" {
+			entry.Audience = "cadts-reference"
+		}
+		if len(entry.Scopes) == 0 {
+			entry.Scopes = map[string]string{"fit": "fit", "mean": "mean", "sample": "sample", "scale": "scale"}
+		}
+		if entry.Token == "" {
+			if tok := getenv("CADTS_PROVIDER_TOKEN"); tok != "" {
+				entry.Token = tok
+			}
+		}
+		cfg.Providers[connID] = entry
+	}
+}
+
+func loadCatalog(catalogPath string) (process.CatalogSnapshot, error) {
+	catalog := reference.Catalog()
+	if catalogPath == "" {
+		return catalog, nil
+	}
+	encoded, err := os.ReadFile(catalogPath)
+	if err != nil {
+		return process.CatalogSnapshot{}, err
+	}
+	var external process.CatalogSnapshot
+	if err := json.Unmarshal(encoded, &external); err != nil {
+		return process.CatalogSnapshot{}, fmt.Errorf("read provider catalog: %w", err)
+	}
+	catalog.Models = external.Models
+	for name, descriptor := range external.Operations {
+		catalog.Operations[name] = descriptor
+	}
+	return catalog, nil
+}
+
+func buildTransport(connections map[string]remote.Connection, tokens map[string]string) remote.Transport {
+	return remote.Transport{
+		Connections: connections,
+		Credentials: remote.CredentialFunc(func(_ context.Context, _ model.Caller, id string, _ remote.Connection, _ string) (string, error) {
+			return tokens[id], nil
+		}),
+	}
+}
+
+func connEnabledMap(connections map[string]remote.Connection) map[string]bool {
+	enabled := make(map[string]bool, len(connections))
+	for id := range connections {
+		enabled[id] = true
+	}
+	return enabled
+}
+
+func runLocal(ctx context.Context, args []string, getenv func(string) string, onReady func(string)) error {
+	fs := flag.NewFlagSet("local", flag.ContinueOnError)
+	cfg, err := config.Load("", getenv)
+	if err != nil {
+		return err
+	}
+	common := registerCommonFlags(fs, cfg)
+	webDir := fs.String("web", cfg.Web.StaticDir, "Angular production build directory")
+	workers := fs.Int("workers", cfg.Worker.Concurrency, "maximum concurrent jobs")
+	replicateWorkers := fs.Int("replicate-workers", cfg.Worker.ReplicateWorkers, "maximum bootstrap workers per training job")
+	referenceOnly := fs.Bool("reference-only", false, "serve the local reference provider")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if common.configPath != "" {
+		cfg, err = config.Load(common.configPath, getenv)
+		if err != nil {
+			return err
+		}
+	}
+	visited := make(map[string]bool)
+	fs.Visit(func(fl *flag.Flag) { visited[fl.Name] = true })
+	common.applyTo(fs, &cfg, getenv)
+	if visited["web"] {
+		cfg.Web.StaticDir = *webDir
+	}
+	if visited["workers"] {
+		cfg.Worker.Concurrency = *workers
+	}
+	if visited["replicate-workers"] {
+		cfg.Worker.ReplicateWorkers = *replicateWorkers
+	}
+
+	if *referenceOnly {
+		if common.providerURL != "" {
+			return fmt.Errorf("reference-only mode does not accept -provider-url")
+		}
+		if err := cfg.Validate(config.RoleReferenceProvider); err != nil {
+			return err
+		}
+		return serveReferenceProvider(ctx, cfg, onReady)
+	}
+
+	if err := cfg.Validate(config.RoleLocal); err != nil {
+		return err
+	}
+	backend := reference.Provider{Directory: cfg.Storage.LocalDir}
+	if common.providerURL == "" && len(cfg.Providers) == 0 {
+		token := rand.Text()
+		listener, err := listenAddress("127.0.0.1:0", false)
+		if err != nil {
+			return err
+		}
+		server := &http.Server{Handler: providerHandler(backend, token), ReadHeaderTimeout: 5 * time.Second}
+		go func() {
+			if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("reference server: %v", err)
+			}
+		}()
+		defer shutdown(server, 5*time.Second)
+		cfg.Providers["reference"] = config.ProviderConfig{
+			Endpoint:          "http://" + listener.Addr().String(),
+			Audience:          "cadts-reference",
+			AllowLoopbackHTTP: true,
+			Scopes:            map[string]string{"fit": "fit", "mean": "mean", "sample": "sample", "scale": "scale"},
+			Token:             token,
+		}
+	} else if common.providerURL != "" {
+		tok := getenv("CADTS_PROVIDER_TOKEN")
+		if tok == "" || common.connectionID == "" || common.connectionID == "reference" {
+			return fmt.Errorf("external provider requires CADTS_PROVIDER_TOKEN and a distinct -connection-id")
+		}
+	}
+
+	connections, tokens, err := cfg.ResolveProviders()
+	if err != nil {
+		return err
+	}
+	catalog, err := loadCatalog(cfg.Catalog.Path)
+	if err != nil {
+		return err
+	}
+	store, err := workbench.OpenStore(cfg.Database.LocalStateDir)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	if err := store.Bootstrap("local", cfg.Identity.LocalOwner); err != nil {
+		return err
+	}
+	transport := buildTransport(connections, tokens)
+	stopWorkers := newRunner(store, transport, cfg.Worker).Start(ctx)
+	defer stopWorkers()
+	api := workbench.API{
+		Repo: store, Catalog: catalog, Connections: connEnabledMap(connections),
+		Origin:   cfg.OriginPolicy(),
+		Identify: func(*http.Request) (string, error) { return cfg.Identity.LocalOwner, nil },
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/api/", api.Handler())
+	if cfg.Web.StaticDir != "" {
+		mux.Handle("/", workbenchFiles(cfg.Web.StaticDir))
+	}
+	return serving(ctx, cfg.Listen, cfg.OriginPolicy(), mux, onReady)
+}
+
+func runAPI(ctx context.Context, args []string, getenv func(string) string, onReady func(string)) error {
+	fs := flag.NewFlagSet("api", flag.ContinueOnError)
+	cfg, err := config.Load("", getenv)
+	if err != nil {
+		return err
+	}
+	common := registerCommonFlags(fs, cfg)
+	webDir := fs.String("web", cfg.Web.StaticDir, "optional Angular production build directory")
+	publicOrigin := fs.String("public-origin", cfg.Web.PublicOrigin, "configured HTTPS/HTTP public origin")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if common.configPath != "" {
+		cfg, err = config.Load(common.configPath, getenv)
+		if err != nil {
+			return err
+		}
+	}
+	visited := make(map[string]bool)
+	fs.Visit(func(fl *flag.Flag) { visited[fl.Name] = true })
+	common.applyTo(fs, &cfg, getenv)
+	if visited["web"] {
+		cfg.Web.StaticDir = *webDir
+	}
+	if visited["public-origin"] {
+		cfg.Web.PublicOrigin = *publicOrigin
+	}
+	if err := cfg.Validate(config.RoleAPI); err != nil {
+		return err
+	}
+	if cfg.Profile == config.ProfileHosted {
+		return fmt.Errorf("hosted api runtime requires Milestone 2-4 PostgreSQL, S3, and OIDC adapters")
+	}
+	connections, _, err := cfg.ResolveProviders()
+	if err != nil {
+		return err
+	}
+	catalog, err := loadCatalog(cfg.Catalog.Path)
+	if err != nil {
+		return err
+	}
+	store, err := workbench.OpenStore(cfg.Database.LocalStateDir)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	if err := store.Bootstrap("local", cfg.Identity.LocalOwner); err != nil {
+		return err
+	}
+	api := workbench.API{
+		Repo: store, Catalog: catalog, Connections: connEnabledMap(connections),
+		Origin:   cfg.OriginPolicy(),
+		Identify: func(*http.Request) (string, error) { return cfg.Identity.LocalOwner, nil },
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/api/", api.Handler())
+	if cfg.Web.StaticDir != "" {
+		mux.Handle("/", workbenchFiles(cfg.Web.StaticDir))
+	}
+	return serving(ctx, cfg.Listen, cfg.OriginPolicy(), mux, onReady)
+}
+
+func runWorker(ctx context.Context, args []string, getenv func(string) string, onReady func(string)) error {
+	fs := flag.NewFlagSet("worker", flag.ContinueOnError)
+	cfg, err := config.Load("", getenv)
+	if err != nil {
+		return err
+	}
+	common := registerCommonFlags(fs, cfg)
+	workers := fs.Int("workers", cfg.Worker.Concurrency, "maximum concurrent jobs")
+	replicateWorkers := fs.Int("replicate-workers", cfg.Worker.ReplicateWorkers, "maximum bootstrap workers per training job")
+	workerID := fs.String("worker-id", cfg.Worker.ID, "worker identity recorded on job leases")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if common.configPath != "" {
+		cfg, err = config.Load(common.configPath, getenv)
+		if err != nil {
+			return err
+		}
+	}
+	visited := make(map[string]bool)
+	fs.Visit(func(fl *flag.Flag) { visited[fl.Name] = true })
+	common.applyTo(fs, &cfg, getenv)
+	if visited["workers"] {
+		cfg.Worker.Concurrency = *workers
+	}
+	if visited["replicate-workers"] {
+		cfg.Worker.ReplicateWorkers = *replicateWorkers
+	}
+	if visited["worker-id"] {
+		cfg.Worker.ID = *workerID
+	}
+	if err := cfg.Validate(config.RoleWorker); err != nil {
+		return err
+	}
+	if cfg.Profile == config.ProfileHosted {
+		return fmt.Errorf("hosted worker runtime requires Milestone 2-4 PostgreSQL, S3, and grant-store adapters")
+	}
+	connections, tokens, err := cfg.ResolveProviders()
+	if err != nil {
+		return err
+	}
+	store, err := workbench.OpenStore(cfg.Database.LocalStateDir)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	transport := buildTransport(connections, tokens)
+	stopWorkers := newRunner(store, transport, cfg.Worker).Start(ctx)
+	if onReady != nil {
+		onReady(cfg.Worker.ID)
+	}
+	<-ctx.Done()
+	stopWorkers()
+	return nil
+}
+
+func runReferenceProvider(ctx context.Context, args []string, getenv func(string) string, onReady func(string)) error {
+	fs := flag.NewFlagSet("reference-provider", flag.ContinueOnError)
+	cfg, err := config.Load("", getenv)
+	if err != nil {
+		return err
+	}
+	common := registerCommonFlags(fs, cfg)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if common.configPath != "" {
+		cfg, err = config.Load(common.configPath, getenv)
+		if err != nil {
+			return err
+		}
+	}
+	common.applyTo(fs, &cfg, getenv)
+	if common.providerURL != "" {
+		return fmt.Errorf("reference-provider does not accept -provider-url")
+	}
+	if err := cfg.Validate(config.RoleReferenceProvider); err != nil {
+		return err
+	}
+	return serveReferenceProvider(ctx, cfg, onReady)
+}
+
+func serveReferenceProvider(ctx context.Context, cfg config.Config, onReady func(string)) error {
+	token, err := config.ResolveSecret(cfg.Providers["reference"].Token, cfg.Providers["reference"].TokenSecretFile)
+	if err != nil {
+		return err
+	}
+	if token == "" {
+		return fmt.Errorf("reference-provider requires a bearer token")
+	}
+	backend := reference.Provider{Directory: cfg.Storage.LocalDir}
+	return serving(ctx, cfg.Listen, workbench.OriginPolicy{}, providerHandler(backend, token), onReady)
+}
+
+func runMigrate(args []string, getenv func(string) string) error {
+	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
+	cfg, err := config.Load("", getenv)
+	if err != nil {
+		return err
+	}
+	common := registerCommonFlags(fs, cfg)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if common.configPath != "" {
+		cfg, err = config.Load(common.configPath, getenv)
+		if err != nil {
+			return err
+		}
+	}
+	common.applyTo(fs, &cfg, getenv)
+	if err := cfg.Validate(config.RoleMigrate); err != nil {
+		return err
+	}
+	if cfg.Profile == config.ProfileHosted {
+		return fmt.Errorf("hosted migration requires Milestone 2 PostgreSQL schema migrations")
+	}
+	store, err := workbench.OpenStore(cfg.Database.LocalStateDir)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	return store.Bootstrap("local", cfg.Identity.LocalOwner)
+}
+
+func newRunner(repo workbench.WorkerRepository, transport remote.Backend, w config.WorkerConfig) workbench.Runner {
+	return workbench.Runner{
+		Repo:              repo,
+		Transport:         transport,
+		WorkerID:          w.ID,
+		Workers:           w.Concurrency,
+		ReplicateWorkers:  w.ReplicateWorkers,
+		LeaseTTL:          time.Duration(w.LeaseTTLSec) * time.Second,
+		HeartbeatInterval: time.Duration(w.HeartbeatMs) * time.Millisecond,
+		PollInterval:      time.Duration(w.PollIntervalMs) * time.Millisecond,
+	}
+}

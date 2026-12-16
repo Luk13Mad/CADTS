@@ -1,0 +1,30 @@
+[
+  {
+    "id": "filtration",
+    "name": "Filtration and polishing",
+    "industry": "Pharma (Starter)",
+    "summary": "2-stage membrane filtration and polishing chain with a concentration transform and partial cohort fallback.",
+    "path": "/example.json"
+  },
+  {
+    "id": "pharma-mab",
+    "name": "Biologics mAb process (6 stages)",
+    "industry": "Pharma",
+    "summary": "6-stage upstream-to-downstream mAb purification with multi-model stages, two mass/volume transforms, skip-connections, and intermediate pool fallbacks.",
+    "path": "/examples/pharma-mab.json"
+  },
+  {
+    "id": "automotive-ev",
+    "name": "EV body-in-white & powertrain",
+    "industry": "Automotive",
+    "summary": "6-stage dual-branch assembly (stamping/welding + battery pack) converging at final integration and EoL dyno with tolerance/mass stack-up and quadratic NVH.",
+    "path": "/examples/automotive-ev.json"
+  },
+  {
+    "id": "service-hotline",
+    "name": "Multi-tier customer support hotline",
+    "industry": "Service",
+    "summary": "5-stage customer call journey propagating cumulative wait/hold times, quadratic frustration buildup, Tier-2 escalation, and post-call CSAT.",
+    "path": "/examples/service-hotline.json"
+  }
+]

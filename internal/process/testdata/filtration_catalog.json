@@ -1,0 +1,21 @@
+{
+  "models": {
+    "membrane-performance/v1": {
+      "version": "1.0.0",
+      "arguments": ["mass_in", "pressure"],
+      "results": ["product_mass_out", "volume"]
+    },
+    "polishing-performance/v1": {
+      "version": "1.0.0",
+      "arguments": ["concentration", "ph"],
+      "results": ["mass_out"]
+    }
+  },
+  "operations": {
+    "mass_over_volume/v1": {
+      "version": "1.0.0",
+      "arguments": ["mass", "volume"],
+      "results": ["concentration"]
+    }
+  }
+}

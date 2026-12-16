@@ -1,0 +1,17 @@
+blogs/
+literature/
+toy_example/
+
+.DS_Store
+
+
+.cadts-local/
+web/.angular/
+web/dist/
+web/node_modules/
+
+# Proprietary execution engine, calibration harness/data, and local auto-wiring
+internal/proprietary/
+calibration/
+cmd/cadts/engine_proprietary.go
+internal/workbench/engine_proprietary_test.go

@@ -1,0 +1,55 @@
+{
+  "version": "v1",
+  "stages": [
+    {
+      "id": "polishing",
+      "inputs": ["load_concentration", "wash_ph"],
+      "outputs": ["polished_product_mass"],
+      "models": [
+        {
+          "id": "polish",
+          "modelRef": "polishing-performance/v1",
+          "inputs": {
+            "concentration": "load_concentration",
+            "ph": "wash_ph"
+          },
+          "outputs": { "mass_out": "polished_product_mass" }
+        }
+      ]
+    },
+    {
+      "id": "filtration",
+      "inputs": ["feed_mass", "feed_pressure"],
+      "outputs": ["filtrate_product_mass", "filtrate_volume"],
+      "models": [
+        {
+          "id": "membrane",
+          "modelRef": "membrane-performance/v1",
+          "inputs": { "mass_in": "feed_mass", "pressure": "feed_pressure" },
+          "outputs": {
+            "product_mass_out": "filtrate_product_mass",
+            "volume": "filtrate_volume"
+          }
+        }
+      ]
+    }
+  ],
+  "transforms": [
+    {
+      "id": "prepare_load",
+      "operation": "mass_over_volume/v1",
+      "sources": {
+        "mass": { "stage": "filtration", "port": "filtrate_product_mass" },
+        "volume": { "stage": "filtration", "port": "filtrate_volume" }
+      },
+      "targets": {
+        "concentration": [{ "stage": "polishing", "port": "load_concentration" }]
+      }
+    }
+  ],
+  "externalInputs": {
+    "batch_feed_mass": [{ "stage": "filtration", "port": "feed_mass" }],
+    "pressure": [{ "stage": "filtration", "port": "feed_pressure" }],
+    "wash_ph": [{ "stage": "polishing", "port": "wash_ph" }]
+  }
+}
