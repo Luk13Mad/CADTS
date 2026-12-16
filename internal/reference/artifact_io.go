@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -26,11 +27,11 @@ func ExportArtifact(dir, projectID string, handle model.FitHandle) ([]byte, erro
 	if strings.TrimSpace(dir) == "" {
 		return nil, fmt.Errorf("%w: artifact directory is required", model.ErrInvalidInput)
 	}
-	path, err := Provider{Directory: dir}.path(model.Caller{ProjectID: projectID, UserID: "export"}, handle)
+	name, err := Provider{Directory: dir}.artifactKey(model.Caller{ProjectID: projectID, UserID: "export"}, handle)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +62,7 @@ func (p Provider) ImportArtifact(ctx context.Context, caller model.Caller, handl
 	if err != nil {
 		return err
 	}
-	return p.write(caller, handle, fit)
+	return p.write(ctx, caller, handle, fit)
 }
 
 // ImportHandler exposes POST /v1/import-artifact for migrating local reference fit files.

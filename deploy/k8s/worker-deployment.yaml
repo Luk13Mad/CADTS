@@ -1,0 +1,78 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cadts-worker
+  namespace: cadts
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: cadts-worker
+  template:
+    metadata:
+      labels:
+        app: cadts-worker
+    spec:
+      # Must exceed CADTS_DRAIN_TIMEOUT_SEC (30s) so active jobs finish/checkpoint cleanly.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: worker
+          image: cadts:v1
+          args: ["worker"]
+          ports:
+            - name: ops
+              containerPort: 9091
+          env:
+            - name: CADTS_WORKER_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          envFrom:
+            - configMapRef:
+                name: cadts-config
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: ops
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: ops
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: db-secret
+              mountPath: /var/run/secrets/cadts/db
+              readOnly: true
+            - name: storage-secret
+              mountPath: /var/run/secrets/cadts/storage
+              readOnly: true
+            - name: oidc-secret
+              mountPath: /var/run/secrets/cadts/oidc
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: db-secret
+          secret:
+            secretName: cadts-db-credentials
+        - name: storage-secret
+          secret:
+            secretName: cadts-storage-credentials
+        - name: oidc-secret
+          secret:
+            secretName: cadts-oidc-credentials
+        - name: tmp
+          emptyDir: {}

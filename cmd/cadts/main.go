@@ -23,6 +23,8 @@ import (
 	"github.com/Luk13Mad/cadts/internal/process"
 	"github.com/Luk13Mad/cadts/internal/reference"
 	"github.com/Luk13Mad/cadts/internal/remote"
+	"github.com/Luk13Mad/cadts/internal/runtime"
+	"github.com/Luk13Mad/cadts/internal/telemetry"
 	"github.com/Luk13Mad/cadts/internal/workbench"
 )
 
@@ -56,8 +58,10 @@ func runCommand(ctx context.Context, args []string, getenv func(string) string, 
 		return runMigrate(ctx, args, getenv)
 	case config.RoleImport:
 		return runImport(ctx, args, getenv, os.Stdout)
+	case "client":
+		return runClient(ctx, args, getenv, os.Stdout)
 	default:
-		return fmt.Errorf("unknown subcommand %q (expected local, api, worker, reference-provider, migrate, or import)", subcommand)
+		return fmt.Errorf("unknown subcommand %q (expected local, api, worker, reference-provider, migrate, import, or client)", subcommand)
 	}
 }
 
@@ -137,9 +141,10 @@ func loadCatalog(catalogPath string) (process.CatalogSnapshot, error) {
 	return catalog, nil
 }
 
-func buildTransport(connections map[string]remote.Connection, tokens map[string]string) remote.Transport {
+func buildTransport(connections map[string]remote.Connection, tokens map[string]string, rec *telemetry.Recorder) remote.Transport {
 	return remote.Transport{
 		Connections: connections,
+		Telemetry:   rec,
 		Credentials: remote.CredentialFunc(func(_ context.Context, _ model.Caller, id string, _ remote.Connection, _ string) (string, error) {
 			return tokens[id], nil
 		}),
@@ -194,12 +199,14 @@ func runLocal(ctx context.Context, args []string, getenv func(string) string, on
 		if err := cfg.Validate(config.RoleReferenceProvider); err != nil {
 			return err
 		}
-		return serveReferenceProvider(ctx, cfg, onReady)
+		return serveReferenceProvider(ctx, cfg, getenv, onReady)
 	}
 
 	if err := cfg.Validate(config.RoleLocal); err != nil {
 		return err
 	}
+	rec := telemetry.NewRecorder(os.Stderr, "cadts-local")
+	readiness := runtime.NewReadinessState(time.Duration(cfg.Listen.ReadinessTimeoutSec) * time.Second)
 	backend := reference.Provider{Directory: cfg.Storage.LocalDir}
 	if common.providerURL == "" && len(cfg.Providers) == 0 {
 		token := rand.Text()
@@ -207,7 +214,7 @@ func runLocal(ctx context.Context, args []string, getenv func(string) string, on
 		if err != nil {
 			return err
 		}
-		server := &http.Server{Handler: providerHandler(backend, token), ReadHeaderTimeout: 5 * time.Second}
+		server := &http.Server{Handler: providerHandler(backend, token, rec), ReadHeaderTimeout: 5 * time.Second}
 		go func() {
 			if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 				log.Printf("reference server: %v", err)
@@ -244,20 +251,29 @@ func runLocal(ctx context.Context, args []string, getenv func(string) string, on
 	if err := store.Bootstrap("local", cfg.Identity.LocalOwner); err != nil {
 		return err
 	}
-	transport := buildTransport(connections, tokens)
-	stopWorkers := newRunner(store, transport, cfg.Worker).Start(ctx)
-	defer stopWorkers()
+	transport := buildTransport(connections, tokens, rec)
+	runner := newRunner(store, transport, cfg.Worker, rec)
+	admitCtx, stopAdmit := context.WithCancel(ctx)
+	defer stopAdmit()
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	stopWorkers := runner.StartDrainable(admitCtx, runCtx)
+	defer func() {
+		drainWorker(stopAdmit, cancelRun, stopWorkers, cfg.Worker.DrainTimeoutSec)
+	}()
 	api := workbench.API{
 		Repo: store, Catalog: catalog, Connections: connEnabledMap(connections),
-		Origin:   cfg.OriginPolicy(),
-		Identify: func(*http.Request) (string, error) { return cfg.Identity.LocalOwner, nil },
+		Origin:    cfg.OriginPolicy(),
+		Telemetry: rec,
+		Identify:  func(*http.Request) (string, error) { return cfg.Identity.LocalOwner, nil },
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/api/", api.Handler())
+	mountOpsEndpoints(mux, readiness, rec)
+	mountAPIHandlers(mux, api.Handler())
 	if cfg.Web.StaticDir != "" {
 		mux.Handle("/", workbenchFiles(cfg.Web.StaticDir))
 	}
-	return serving(ctx, cfg.Listen, cfg.OriginPolicy(), mux, onReady)
+	return servingWithProbes(ctx, cfg.Listen, cfg.OriginPolicy(), mux, readiness, onReady)
 }
 
 func runAPI(ctx context.Context, args []string, getenv func(string) string, onReady func(string)) error {
@@ -302,12 +318,22 @@ func runAPI(ctx context.Context, args []string, getenv func(string) string, onRe
 	if err != nil {
 		return err
 	}
+	rec := telemetry.NewRecorder(os.Stderr, "cadts-api")
+	readiness := runtime.NewReadinessState(time.Duration(cfg.Listen.ReadinessTimeoutSec) * time.Second)
 	if cfg.Profile == config.ProfileHosted {
-		repo, _, db, err := openHostedDeps(ctx, cfg, getenv)
+		repo, s3Store, db, err := openHostedDeps(ctx, cfg, getenv)
 		if err != nil {
 			return err
 		}
 		defer db.Close()
+		readiness.AddCheck(runtime.ReadinessCheck{
+			Name:  "postgres",
+			Check: func(c context.Context) error { return postgres.CheckSchema(c, db) },
+		})
+		readiness.AddCheck(runtime.ReadinessCheck{
+			Name:  "object_store",
+			Check: func(c context.Context) error { return s3Store.Ping(c) },
+		})
 		authStore, clientSecret, err := openHostedAuth(cfg, db)
 		if err != nil {
 			return err
@@ -325,14 +351,16 @@ func runAPI(ctx context.Context, args []string, getenv func(string) string, onRe
 			AuthorizedRecipes:    meta.AuthorizedRecipes,
 			Origin:               cfg.OriginPolicy(),
 			Identify:             oidcAuth.Identify,
+			Telemetry:            rec,
 		}
 		mux := http.NewServeMux()
+		mountOpsEndpoints(mux, readiness, rec)
 		mux.Handle("/auth/", oidcAuth.Handler())
-		mux.Handle("/api/", api.Handler())
+		mountAPIHandlers(mux, api.Handler())
 		if cfg.Web.StaticDir != "" {
 			mux.Handle("/", workbenchFiles(cfg.Web.StaticDir))
 		}
-		return serving(ctx, cfg.Listen, cfg.OriginPolicy(), mux, onReady)
+		return servingWithProbes(ctx, cfg.Listen, cfg.OriginPolicy(), mux, readiness, onReady)
 	}
 	store, err := workbench.OpenStore(cfg.Database.LocalStateDir)
 	if err != nil {
@@ -348,14 +376,16 @@ func runAPI(ctx context.Context, args []string, getenv func(string) string, onRe
 		ProviderNamespaces:   meta.Namespaces,
 		AuthorizedRecipes:    meta.AuthorizedRecipes,
 		Origin:               cfg.OriginPolicy(),
+		Telemetry:            rec,
 		Identify:             func(*http.Request) (string, error) { return cfg.Identity.LocalOwner, nil },
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/api/", api.Handler())
+	mountOpsEndpoints(mux, readiness, rec)
+	mountAPIHandlers(mux, api.Handler())
 	if cfg.Web.StaticDir != "" {
 		mux.Handle("/", workbenchFiles(cfg.Web.StaticDir))
 	}
-	return serving(ctx, cfg.Listen, cfg.OriginPolicy(), mux, onReady)
+	return servingWithProbes(ctx, cfg.Listen, cfg.OriginPolicy(), mux, readiness, onReady)
 }
 
 func runWorker(ctx context.Context, args []string, getenv func(string) string, onReady func(string)) error {
@@ -400,45 +430,110 @@ func runWorker(ctx context.Context, args []string, getenv func(string) string, o
 	if err != nil {
 		return err
 	}
+	rec := telemetry.NewRecorder(os.Stderr, "cadts-worker")
+	readiness := runtime.NewReadinessState(time.Duration(cfg.Listen.ReadinessTimeoutSec) * time.Second)
+	var stopHealth func()
+	if cfg.Worker.HealthAddress != "" {
+		opsMux := http.NewServeMux()
+		mountOpsEndpoints(opsMux, readiness, rec)
+		healthListen := config.ListenConfig{
+			Address:              cfg.Worker.HealthAddress,
+			AllowNonLoopback:     cfg.Listen.AllowNonLoopback,
+			ReadHeaderTimeoutSec: cfg.Listen.ReadHeaderTimeoutSec,
+			ShutdownTimeoutSec:   cfg.Listen.ShutdownTimeoutSec,
+		}
+		healthCtx, cancelHealth := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- servingWithProbes(healthCtx, healthListen, workbench.OriginPolicy{}, opsMux, readiness, nil)
+		}()
+		stopHealth = func() {
+			cancelHealth()
+			<-errCh
+		}
+	}
+	defer func() {
+		if stopHealth != nil {
+			stopHealth()
+		}
+	}()
+
+	admitCtx, stopAdmit := context.WithCancel(ctx)
+	defer stopAdmit()
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+
 	if cfg.Profile == config.ProfileHosted {
-		repo, _, db, err := openHostedDeps(ctx, cfg, getenv)
+		repo, s3Store, db, err := openHostedDeps(ctx, cfg, getenv)
 		if err != nil {
 			return err
 		}
 		defer db.Close()
+		readiness.AddCheck(runtime.ReadinessCheck{
+			Name:  "postgres",
+			Check: func(c context.Context) error { return postgres.CheckSchema(c, db) },
+		})
+		readiness.AddCheck(runtime.ReadinessCheck{
+			Name:  "object_store",
+			Check: func(c context.Context) error { return s3Store.Ping(c) },
+		})
 		authStore, clientSecret, err := openHostedAuth(cfg, db)
 		if err != nil {
 			return err
 		}
-		transport := buildHostedTransport(cfg, connections, authStore, clientSecret)
-		runner := newRunner(repo, transport, cfg.Worker)
+		transport := buildHostedTransport(cfg, connections, authStore, clientSecret, rec)
+		runner := newRunner(repo, transport, cfg.Worker, rec)
 		runner.ProviderNamespaces = meta.Namespaces
-		stopWorkers := runner.Start(ctx)
+		stopWorkers := runner.StartDrainable(admitCtx, runCtx)
 		if cfg.Worker.WaitingAuthTTLSec > 0 {
-			go expireWaitingLoop(ctx, repo, time.Duration(cfg.Worker.WaitingAuthTTLSec)*time.Second)
+			go expireWaitingLoop(admitCtx, repo, time.Duration(cfg.Worker.WaitingAuthTTLSec)*time.Second)
 		}
+		readiness.SetReady(true)
 		if onReady != nil {
 			onReady(cfg.Worker.ID)
 		}
 		<-ctx.Done()
-		stopWorkers()
+		readiness.StartDrain()
+		drainWorker(stopAdmit, cancelRun, stopWorkers, cfg.Worker.DrainTimeoutSec)
 		return nil
 	}
-	transport := buildTransport(connections, tokens)
+	transport := buildTransport(connections, tokens, rec)
 	store, err := workbench.OpenStore(cfg.Database.LocalStateDir)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
-	runner := newRunner(store, transport, cfg.Worker)
+	runner := newRunner(store, transport, cfg.Worker, rec)
 	runner.ProviderNamespaces = meta.Namespaces
-	stopWorkers := runner.Start(ctx)
+	stopWorkers := runner.StartDrainable(admitCtx, runCtx)
+	readiness.SetReady(true)
 	if onReady != nil {
 		onReady(cfg.Worker.ID)
 	}
 	<-ctx.Done()
-	stopWorkers()
+	readiness.StartDrain()
+	drainWorker(stopAdmit, cancelRun, stopWorkers, cfg.Worker.DrainTimeoutSec)
 	return nil
+}
+
+func drainWorker(stopAdmit, cancelRun, stopWorkers func(), drainTimeoutSec int) {
+	stopAdmit()
+	timeout := time.Duration(drainTimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	done := make(chan struct{})
+	go func() {
+		stopWorkersWithoutCancel := stopWorkers
+		stopWorkersWithoutCancel()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		cancelRun()
+		<-done
+	}
 }
 
 func runReferenceProvider(ctx context.Context, args []string, getenv func(string) string, onReady func(string)) error {
@@ -464,7 +559,7 @@ func runReferenceProvider(ctx context.Context, args []string, getenv func(string
 	if err := cfg.Validate(config.RoleReferenceProvider); err != nil {
 		return err
 	}
-	return serveReferenceProvider(ctx, cfg, onReady)
+	return serveReferenceProvider(ctx, cfg, getenv, onReady)
 }
 
 func expireWaitingLoop(ctx context.Context, repo *postgres.Repository, ttl time.Duration) {
@@ -480,8 +575,31 @@ func expireWaitingLoop(ctx context.Context, repo *postgres.Repository, ttl time.
 	}
 }
 
-func serveReferenceProvider(ctx context.Context, cfg config.Config, onReady func(string)) error {
-	backend := reference.Provider{Directory: cfg.Storage.LocalDir}
+func serveReferenceProvider(ctx context.Context, cfg config.Config, getenv func(string) string, onReady func(string)) error {
+	rec := telemetry.NewRecorder(os.Stderr, "cadts-reference-provider")
+	readiness := runtime.NewReadinessState(time.Duration(cfg.Listen.ReadinessTimeoutSec) * time.Second)
+	var backend reference.Provider
+	if strings.EqualFold(cfg.Storage.Driver, "s3") {
+		artifactStore, err := openReferenceArtifactStore(cfg, getenv)
+		if err != nil {
+			return err
+		}
+		backend = reference.Provider{Store: artifactStore}
+		readiness.AddCheck(runtime.ReadinessCheck{
+			Name:  "artifact_store",
+			Check: func(c context.Context) error { return artifactStore.Ping(c) },
+		})
+	} else {
+		backend = reference.Provider{Directory: cfg.Storage.LocalDir}
+		readiness.AddCheck(runtime.ReadinessCheck{
+			Name: "artifact_dir",
+			Check: func(context.Context) error {
+				return os.MkdirAll(cfg.Storage.LocalDir, 0700)
+			},
+		})
+	}
+
+	var apiHandler http.Handler
 	if cfg.Identity.Mode == "oidc" {
 		jwtAuth := auth.JWTAuthorizer{
 			JWKS: &auth.JWKSClient{
@@ -490,16 +608,21 @@ func serveReferenceProvider(ctx context.Context, cfg config.Config, onReady func
 			},
 			Audience: cfg.Identity.Audience,
 		}
-		return serving(ctx, cfg.Listen, workbench.OriginPolicy{}, providerHandlerWithAuth(backend, jwtAuth.Authorize), onReady)
+		apiHandler = providerHandlerWithAuth(backend, jwtAuth.Authorize, rec)
+	} else {
+		token, err := config.ResolveSecret(cfg.Providers["reference"].Token, cfg.Providers["reference"].TokenSecretFile)
+		if err != nil {
+			return err
+		}
+		if token == "" {
+			return fmt.Errorf("reference-provider requires a bearer token")
+		}
+		apiHandler = providerHandler(backend, token, rec)
 	}
-	token, err := config.ResolveSecret(cfg.Providers["reference"].Token, cfg.Providers["reference"].TokenSecretFile)
-	if err != nil {
-		return err
-	}
-	if token == "" {
-		return fmt.Errorf("reference-provider requires a bearer token")
-	}
-	return serving(ctx, cfg.Listen, workbench.OriginPolicy{}, providerHandler(backend, token), onReady)
+	mux := http.NewServeMux()
+	mountOpsEndpoints(mux, readiness, rec)
+	mux.Handle("/", apiHandler)
+	return servingWithProbes(ctx, cfg.Listen, workbench.OriginPolicy{}, mux, readiness, onReady)
 }
 
 func runMigrate(ctx context.Context, args []string, getenv func(string) string) error {
@@ -543,7 +666,7 @@ func runMigrate(ctx context.Context, args []string, getenv func(string) string) 
 	return store.Bootstrap("local", cfg.Identity.LocalOwner)
 }
 
-func newRunner(repo workbench.WorkerRepository, transport remote.Backend, w config.WorkerConfig) workbench.Runner {
+func newRunner(repo workbench.WorkerRepository, transport remote.Backend, w config.WorkerConfig, rec *telemetry.Recorder) workbench.Runner {
 	return workbench.Runner{
 		Repo:               repo,
 		Transport:          transport,
@@ -557,5 +680,6 @@ func newRunner(repo workbench.WorkerRepository, transport remote.Backend, w conf
 		LeaseTTL:           time.Duration(w.LeaseTTLSec) * time.Second,
 		HeartbeatInterval:  time.Duration(w.HeartbeatMs) * time.Millisecond,
 		PollInterval:       time.Duration(w.PollIntervalMs) * time.Millisecond,
+		Telemetry:          rec,
 	}
 }

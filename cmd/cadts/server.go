@@ -18,20 +18,22 @@ import (
 	"github.com/Luk13Mad/cadts/internal/model"
 	"github.com/Luk13Mad/cadts/internal/reference"
 	"github.com/Luk13Mad/cadts/internal/remote"
+	"github.com/Luk13Mad/cadts/internal/runtime"
+	"github.com/Luk13Mad/cadts/internal/telemetry"
 	"github.com/Luk13Mad/cadts/internal/workbench"
 )
 
-func providerHandler(backend reference.Provider, token string) http.Handler {
+func providerHandler(backend reference.Provider, token string, rec *telemetry.Recorder) http.Handler {
 	return providerHandlerWithAuth(backend, func(r *http.Request, _ model.Caller) bool {
 		actual, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		return ok && subtle.ConstantTimeCompare([]byte(actual), []byte(token)) == 1
-	})
+	}, rec)
 }
 
-func providerHandlerWithAuth(backend reference.Provider, authFn func(*http.Request, model.Caller) bool) http.Handler {
+func providerHandlerWithAuth(backend reference.Provider, authFn func(*http.Request, model.Caller) bool, rec *telemetry.Recorder) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("POST /v1/import-artifact", reference.ImportHandler(backend, authFn))
-	mux.Handle("/", remote.Handler(backend, authFn))
+	mux.Handle("/", remote.HandlerWithTelemetry(backend, authFn, rec))
 	return mux
 }
 
@@ -50,6 +52,10 @@ func listenAddress(address string, allowNonLoopback bool) (net.Listener, error) 
 }
 
 func serving(ctx context.Context, listen config.ListenConfig, origin workbench.OriginPolicy, handler http.Handler, onReady func(string)) error {
+	return servingWithProbes(ctx, listen, origin, handler, nil, onReady)
+}
+
+func servingWithProbes(ctx context.Context, listen config.ListenConfig, origin workbench.OriginPolicy, handler http.Handler, readiness *runtime.ReadinessState, onReady func(string)) error {
 	listener, err := listenAddress(listen.Address, listen.AllowNonLoopback)
 	if err != nil {
 		return err
@@ -74,16 +80,37 @@ func serving(ctx context.Context, listen config.ListenConfig, origin workbench.O
 			handler.ServeHTTP(w, r)
 		}),
 	}
+	readiness.SetReady(true)
 	log.Printf("CADTS listening at http://%s", host)
 	if onReady != nil {
 		onReady(host)
 	}
-	go func() { <-ctx.Done(); shutdown(server, shutdownTimeout) }()
+	go func() {
+		<-ctx.Done()
+		readiness.StartDrain()
+		shutdown(server, shutdownTimeout)
+	}()
 	err = server.Serve(listener)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
+}
+
+func mountOpsEndpoints(mux *http.ServeMux, readiness *runtime.ReadinessState, rec *telemetry.Recorder) {
+	if readiness != nil {
+		mux.Handle("GET /healthz", readiness.HealthzHandler())
+		mux.Handle("GET /readyz", readiness.ReadyzHandler())
+	}
+	if rec != nil {
+		mux.Handle("GET /metrics", rec.MetricsHandler())
+	}
+}
+
+func mountAPIHandlers(mux *http.ServeMux, apiHandler http.Handler) {
+	mux.Handle("/api/", apiHandler)
+	mux.Handle("/openapi.json", apiHandler)
+	mux.Handle("/llms.txt", apiHandler)
 }
 
 func shutdown(server *http.Server, timeout time.Duration) {

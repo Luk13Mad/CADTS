@@ -1,0 +1,67 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "CADTS Digital Twin Workbench API",
+    "version": "1.0.0",
+    "description": "HTTP API for compiling process DAG specifications, managing datasets and model bindings, training statistical digital twins, running point and studentized-bootstrap prediction intervals, and managing project memberships and jobs."
+  },
+  "security": [
+    { "bearerAuth": [] },
+    { "sessionCookie": [], "csrfHeader": [] }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "OIDC bearer JWT for programmatic CLI and scientist-agent clients."
+      },
+      "sessionCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "cadts_session"
+      },
+      "csrfHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-CSRF-Token"
+      }
+    }
+  },
+  "paths": {
+    "/healthz": { "get": { "security": [], "summary": "Liveness probe", "responses": { "200": { "description": "Process alive" } } } },
+    "/readyz": { "get": { "security": [], "summary": "Readiness probe", "responses": { "200": { "description": "Ready" }, "503": { "description": "Starting, draining, or dependency check failed" } } } },
+    "/metrics": { "get": { "security": [], "summary": "Prometheus metrics exposition", "responses": { "200": { "description": "Prometheus metrics" } } } },
+    "/openapi.json": { "get": { "security": [], "summary": "OpenAPI 3.1.0 specification", "responses": { "200": { "description": "OpenAPI JSON" } } } },
+    "/llms.txt": { "get": { "security": [], "summary": "Concise agent entrypoint index", "responses": { "200": { "description": "Plain-text agent index" } } } },
+    "/auth/login": { "get": { "security": [], "summary": "Start browser OIDC authorization code PKCE login", "responses": { "302": { "description": "Redirect to IdP" } } } },
+    "/auth/reconsent": { "get": { "security": [], "summary": "Start OIDC re-consent flow to refresh provider grants", "responses": { "302": { "description": "Redirect to IdP" } } } },
+    "/auth/callback": { "get": { "security": [], "summary": "Complete OIDC callback and set session cookie", "responses": { "302": { "description": "Redirect back to workbench" } } } },
+    "/auth/logout": { "post": { "summary": "Invalidate session cookie", "responses": { "204": { "description": "Signed out" } } } },
+    "/api/v1/session": { "get": { "summary": "Return authenticated user, projects, and active connections", "responses": { "200": { "description": "Session overview" } } } },
+    "/api/v1/catalog": { "get": { "summary": "Return registered operations and model provider recipes", "responses": { "200": { "description": "Catalog snapshot" } } } },
+    "/api/v1/projects": { "post": { "summary": "Create a project (caller becomes Owner)", "responses": { "201": { "description": "Created project" } } } },
+    "/api/v1/projects/{project}": { "get": { "summary": "Get paginated twins, versions, datasets, and jobs for a project", "responses": { "200": { "description": "Project workspace" } } } },
+    "/api/v1/projects/{project}/members": { "get": { "summary": "List paginated project members", "responses": { "200": { "description": "Members list" } } } },
+    "/api/v1/projects/{project}/members/{member}": { "put": { "summary": "Assign or remove a project member role", "responses": { "204": { "description": "Updated" } } } },
+    "/api/v1/projects/{project}/compile": { "post": { "summary": "Validate and compile a process DAG specification", "responses": { "200": { "description": "CompiledPlan" } } } },
+    "/api/v1/projects/{project}/twins": { "post": { "summary": "Create a saved twin definition", "responses": { "200": { "description": "Twin" } } } },
+    "/api/v1/projects/{project}/twins/{twin}": {
+      "put": { "summary": "Update a saved twin definition", "responses": { "200": { "description": "Twin" } } },
+      "delete": { "summary": "Delete a saved twin and its queued jobs", "responses": { "204": { "description": "Deleted" } } }
+    },
+    "/api/v1/projects/{project}/datasets": { "post": { "summary": "Upload and validate an immutable batch dataset", "responses": { "201": { "description": "Dataset summary" } } } },
+    "/api/v1/projects/{project}/datasets/{dataset}": {
+      "get": { "summary": "Download dataset batch payload", "responses": { "200": { "description": "Dataset" } } },
+      "delete": { "summary": "Delete a dataset", "responses": { "204": { "description": "Deleted" } } }
+    },
+    "/api/v1/projects/{project}/twins/{twin}/training-preview": { "post": { "summary": "Compute measured-fallback provenance preview before training", "responses": { "200": { "description": "Training preview" } } } },
+    "/api/v1/projects/{project}/twins/{twin}/train": { "post": { "summary": "Enqueue an asynchronous digital-twin training job (supports Idempotency-Key)", "responses": { "202": { "description": "Queued train job" } } } },
+    "/api/v1/projects/{project}/twins/{twin}/predict": { "post": { "summary": "Enqueue a point or studentized-bootstrap interval prediction job (supports Idempotency-Key)", "responses": { "202": { "description": "Queued predict job" } } } },
+    "/api/v1/projects/{project}/jobs/{job}": { "get": { "summary": "Poll job status, progress, version, or interval prediction results", "responses": { "200": { "description": "JobView" } } } },
+    "/api/v1/projects/{project}/jobs/{job}/cancel": { "post": { "summary": "Cancel a queued or running job", "responses": { "200": { "description": "Updated JobView" } } } },
+    "/api/v1/projects/{project}/jobs/{job}/reauthorize": { "post": { "summary": "Resume an awaiting_authorization job after re-consent", "responses": { "200": { "description": "Requeued JobView" } } } },
+    "/api/v1/projects/{project}/jobs/{job}/retry": { "post": { "summary": "Manually retry a failed job", "responses": { "200": { "description": "Requeued JobView" } } } }
+  }
+}

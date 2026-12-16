@@ -16,6 +16,7 @@ import (
 	"github.com/Luk13Mad/cadts/internal/application"
 	"github.com/Luk13Mad/cadts/internal/execution"
 	"github.com/Luk13Mad/cadts/internal/process"
+	"github.com/Luk13Mad/cadts/internal/telemetry"
 )
 
 type API struct {
@@ -28,6 +29,7 @@ type API struct {
 	Identify             func(*http.Request) (string, error)
 	Engine               execution.Engine
 	Origin               OriginPolicy
+	Telemetry            *telemetry.Recorder
 }
 
 func resolveEngine(e execution.Engine) execution.Engine {
@@ -47,6 +49,8 @@ func invalid(message string) error { return apiError{http.StatusBadRequest, mess
 
 func (a API) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /openapi.json", serveOpenAPI)
+	mux.HandleFunc("GET /llms.txt", serveLLMsTxt)
 	mux.HandleFunc("GET /api/v1/session", a.withUser(a.session))
 	mux.HandleFunc("GET /api/v1/catalog", a.withUser(a.catalog))
 	mux.HandleFunc("POST /api/v1/projects", a.withUser(a.createProject))
@@ -510,6 +514,11 @@ func (a API) updateJob(w http.ResponseWriter, r *http.Request, user string) erro
 		view, err = a.Repo.CancelJob(r.Context(), project, user, id)
 	case "POST /api/v1/projects/{project}/jobs/{job}/reauthorize":
 		view, err = a.Repo.ReauthorizeJob(r.Context(), project, user, id)
+		if err == nil {
+			a.Telemetry.AuditEvent(r.Context(), "job_reauthorize", "allowed", project, user, id, "job requeued")
+		} else {
+			a.Telemetry.AuditEvent(r.Context(), "job_reauthorize", "denied", project, user, id, err.Error())
+		}
 	case "POST /api/v1/projects/{project}/jobs/{job}/retry":
 		view, err = a.Repo.RetryJob(r.Context(), project, user, id)
 	}
@@ -527,9 +536,13 @@ func (a API) setMember(w http.ResponseWriter, r *http.Request, user string) erro
 	if err := decode(w, r, &input); err != nil {
 		return err
 	}
-	if err := a.Repo.SetMember(r.Context(), r.PathValue("project"), user, r.PathValue("member"), input.Role); err != nil {
+	project := r.PathValue("project")
+	target := r.PathValue("member")
+	if err := a.Repo.SetMember(r.Context(), project, user, target, input.Role); err != nil {
+		a.Telemetry.AuditEvent(r.Context(), "member_set", "denied", project, user, target, err.Error())
 		return err
 	}
+	a.Telemetry.AuditEvent(r.Context(), "member_set", "allowed", project, user, target, "role="+string(input.Role))
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

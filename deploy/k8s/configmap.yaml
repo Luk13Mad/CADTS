@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cadts-config
+  namespace: cadts
+data:
+  CADTS_PROFILE: "hosted"
+  CADTS_LISTEN: ":8080"
+  CADTS_ALLOW_NON_LOOPBACK: "true"
+  CADTS_READINESS_TIMEOUT_SEC: "2"
+  CADTS_DB_DRIVER: "postgres"
+  CADTS_DB_DSN_FILE: "/var/run/secrets/cadts/db/dsn"
+  CADTS_STORAGE_DRIVER: "s3"
+  CADTS_STORAGE_ENDPOINT: "https://s3.example.internal"
+  CADTS_STORAGE_REGION: "us-east-1"
+  CADTS_STORAGE_BUCKET: "cadts-hosted"
+  CADTS_STORAGE_PREFIX: "prod"
+  CADTS_STORAGE_FORCE_PATH_STYLE: "true"
+  CADTS_STORAGE_CREDENTIALS_FILE: "/var/run/secrets/cadts/storage/credentials.json"
+  CADTS_IDENTITY_MODE: "oidc"
+  CADTS_OIDC_ISSUER: "https://idp.example.com"
+  CADTS_OIDC_CLIENT_ID: "cadts-workbench"
+  CADTS_OIDC_CLIENT_SECRET_FILE: "/var/run/secrets/cadts/oidc/client_secret"
+  CADTS_OIDC_REDIRECT_URL: "https://cadts.example.com/auth/callback"
+  CADTS_OIDC_AUDIENCE: "cadts-api"
+  CADTS_OIDC_ALLOW_REFRESH: "true"
+  CADTS_PUBLIC_ORIGIN: "https://cadts.example.com"
+  CADTS_SESSION_SECRET_FILE: "/var/run/secrets/cadts/oidc/session_key"
+  CADTS_GRANT_SECRET_FILE: "/var/run/secrets/cadts/oidc/grant_key"
+  CADTS_WORKERS: "2"
+  CADTS_REPLICATE_WORKERS: "2"
+  CADTS_PER_CONNECTION_LIMIT: "4"
+  CADTS_LEASE_TTL_SEC: "45"
+  CADTS_HEARTBEAT_MS: "5000"
+  CADTS_POLL_INTERVAL_MS: "1000"
+  CADTS_DRAIN_TIMEOUT_SEC: "30"
+  CADTS_WORKER_HEALTH_ADDRESS: ":9091"

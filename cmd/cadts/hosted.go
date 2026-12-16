@@ -9,8 +9,10 @@ import (
 	"github.com/Luk13Mad/cadts/internal/auth"
 	"github.com/Luk13Mad/cadts/internal/config"
 	"github.com/Luk13Mad/cadts/internal/postgres"
+	"github.com/Luk13Mad/cadts/internal/reference"
 	"github.com/Luk13Mad/cadts/internal/remote"
 	"github.com/Luk13Mad/cadts/internal/storage"
+	"github.com/Luk13Mad/cadts/internal/telemetry"
 )
 
 func openPostgresDB(ctx context.Context, cfg config.Config) (*sql.DB, error) {
@@ -107,13 +109,22 @@ func buildHostedAuthenticator(cfg config.Config, authStore *postgres.AuthStore, 
 	})
 }
 
-func buildHostedTransport(cfg config.Config, connections map[string]remote.Connection, authStore *postgres.AuthStore, clientSecret string) remote.Transport {
+func openReferenceArtifactStore(cfg config.Config, getenv func(string) string) (reference.ArtifactStore, error) {
+	s3Store, err := openS3Store(cfg, getenv)
+	if err != nil {
+		return nil, err
+	}
+	return storage.NewS3ArtifactStore(s3Store, "reference-artifacts")
+}
+
+func buildHostedTransport(cfg config.Config, connections map[string]remote.Connection, authStore *postgres.AuthStore, clientSecret string, rec *telemetry.Recorder) remote.Transport {
 	jwks := &auth.JWKSClient{
 		IssuerURL:         cfg.Identity.IssuerURL,
 		AllowLoopbackHTTP: cfg.Identity.AllowLoopbackHTTP,
 	}
 	return remote.Transport{
 		Connections: connections,
+		Telemetry:   rec,
 		Credentials: remote.TokenExchange{
 			Endpoint:          cfg.Identity.TokenEndpoint,
 			ClientID:          cfg.Identity.ClientID,

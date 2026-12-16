@@ -52,6 +52,7 @@ type ListenConfig struct {
 	AllowNonLoopback     bool   `json:"allowNonLoopback,omitempty"`
 	ReadHeaderTimeoutSec int    `json:"readHeaderTimeoutSec"`
 	ShutdownTimeoutSec   int    `json:"shutdownTimeoutSec"`
+	ReadinessTimeoutSec  int    `json:"readinessTimeoutSec,omitempty"`
 }
 
 type WebConfig struct {
@@ -112,6 +113,7 @@ type ProviderConfig struct {
 
 type WorkerConfig struct {
 	ID                 string `json:"id"`
+	HealthAddress      string `json:"healthAddress,omitempty"`
 	Concurrency        int    `json:"concurrency"`
 	ReplicateWorkers   int    `json:"replicateWorkers"`
 	PerConnectionLimit int    `json:"perConnectionLimit"`
@@ -134,6 +136,7 @@ func DefaultLocal() Config {
 			Address:              "127.0.0.1:8080",
 			ReadHeaderTimeoutSec: 5,
 			ShutdownTimeoutSec:   5,
+			ReadinessTimeoutSec:  2,
 		},
 		Web: WebConfig{
 			StaticDir: "web/dist/workbench/browser",
@@ -175,6 +178,7 @@ func defaultHostedBase() Config {
 			AllowNonLoopback:     true,
 			ReadHeaderTimeoutSec: 5,
 			ShutdownTimeoutSec:   15,
+			ReadinessTimeoutSec:  2,
 		},
 		Providers: map[string]ProviderConfig{},
 		Worker: WorkerConfig{
@@ -352,10 +356,14 @@ func applyEnv(cfg *Config, getenv func(string) string) error {
 	if v := strings.TrimSpace(getenv("CADTS_WORKER_ID")); v != "" {
 		cfg.Worker.ID = v
 	}
+	if v := strings.TrimSpace(getenv("CADTS_WORKER_HEALTH_ADDRESS")); v != "" {
+		cfg.Worker.HealthAddress = v
+	}
 	for _, item := range []struct {
 		env string
 		dst *int
 	}{
+		{"CADTS_READINESS_TIMEOUT_SEC", &cfg.Listen.ReadinessTimeoutSec},
 		{"CADTS_WORKERS", &cfg.Worker.Concurrency},
 		{"CADTS_REPLICATE_WORKERS", &cfg.Worker.ReplicateWorkers},
 		{"CADTS_PER_CONNECTION_LIMIT", &cfg.Worker.PerConnectionLimit},

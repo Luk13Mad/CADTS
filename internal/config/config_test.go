@@ -170,3 +170,24 @@ func TestHostedValidationAcrossRoles(t *testing.T) {
 		t.Fatalf("reference-provider with token failed: %v", err)
 	}
 }
+
+func TestWorkerHealthAddressAndReadinessTimeoutEnv(t *testing.T) {
+	cfg, err := Load("", func(key string) string {
+		switch key {
+		case "CADTS_PROFILE":
+			return ProfileLocal
+		case "CADTS_WORKER_HEALTH_ADDRESS":
+			return "127.0.0.1:9091"
+		case "CADTS_READINESS_TIMEOUT_SEC":
+			return "4"
+		default:
+			return ""
+		}
+	})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Worker.HealthAddress != "127.0.0.1:9091" || cfg.Listen.ReadinessTimeoutSec != 4 {
+		t.Fatalf("unexpected health/readiness config: %+v / %+v", cfg.Worker.HealthAddress, cfg.Listen.ReadinessTimeoutSec)
+	}
+}

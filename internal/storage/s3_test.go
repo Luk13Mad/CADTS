@@ -19,6 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Luk13Mad/cadts/internal/data"
+	"github.com/Luk13Mad/cadts/internal/model"
+	"github.com/Luk13Mad/cadts/internal/reference"
 	"github.com/Luk13Mad/cadts/internal/workbench"
 )
 
@@ -288,5 +291,77 @@ func TestS3StorePrefixAndCredentials(t *testing.T) {
 	}
 	if got, err := store.List(t.Context(), fmt.Sprintf("proj_201/")); err != nil || len(got) != 1 || got[0].Key != ref.Key {
 		t.Fatalf("unexpected prefixed list: %+v, err=%v", got, err)
+	}
+}
+
+func TestS3ArtifactStoreMultiProviderReplay(t *testing.T) {
+	endpoint, client, _ := newMockS3Client("cadts-artifacts")
+	s3Store, err := NewS3Store(S3Config{
+		Endpoint:        endpoint,
+		Bucket:          "cadts-artifacts",
+		Prefix:          "prod",
+		AccessKeyID:     "test-ak",
+		SecretAccessKey: "test-sk",
+		ForcePathStyle:  true,
+		Client:          client,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifactsA, err := NewS3ArtifactStore(s3Store, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifactsB, err := NewS3ArtifactStore(s3Store, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := artifactsA.Ping(t.Context()); err != nil {
+		t.Fatalf("Ping: %v", err)
+	}
+
+	replicaA := reference.Provider{Store: artifactsA}
+	replicaB := reference.Provider{Store: artifactsB}
+	caller := model.Caller{ProjectID: "proj-s3", UserID: "bob"}
+	req := model.FitRequest{
+		RequestID: "fit-s3-1",
+		Recipe:    model.Recipe{ConnectionID: "ref", Reference: "quadratic/v1", Version: "1.0.0"},
+		Inputs: data.Batch{
+			IDs:     []string{"1", "2", "3", "4", "5"},
+			Columns: []data.Column{{Name: "x", Unit: "bar", Values: []float64{1, 2, 3, 4, 5}}},
+		},
+		Observations: data.Batch{
+			IDs:     []string{"1", "2", "3", "4", "5"},
+			Columns: []data.Column{{Name: "y", Unit: "L", Values: []float64{2.1, 6.2, 12.1, 20.0, 30.2}}},
+		},
+	}
+
+	handle, err := replicaA.Fit(t.Context(), caller, req)
+	if err != nil {
+		t.Fatalf("replicaA.Fit: %v", err)
+	}
+	eval := data.Batch{
+		IDs:     []string{"p1"},
+		Columns: []data.Column{{Name: "x", Unit: "bar", Values: []float64{3.5}}},
+	}
+	meanA, err := replicaA.Mean(t.Context(), caller, handle, eval)
+	if err != nil {
+		t.Fatalf("replicaA.Mean: %v", err)
+	}
+	meanB, err := replicaB.Mean(t.Context(), caller, handle, eval)
+	if err != nil {
+		t.Fatalf("replicaB.Mean: %v", err)
+	}
+	if meanA.Columns[0].Values[0] != meanB.Columns[0].Values[0] {
+		t.Fatalf("mean mismatch across S3 replicas: %v vs %v", meanA.Columns[0].Values[0], meanB.Columns[0].Values[0])
+	}
+	// Mutated RequestID replay fails cleanly with ErrConflict across replicas.
+	conflict := req
+	conflict.Observations = data.Batch{
+		IDs:     req.Observations.IDs,
+		Columns: []data.Column{{Name: "y", Unit: "L", Values: []float64{1, 1, 1, 1, 1}}},
+	}
+	if _, err := replicaB.Fit(t.Context(), caller, conflict); !errors.Is(err, model.ErrConflict) {
+		t.Fatalf("expected ErrConflict across S3 replicas, got %v", err)
 	}
 }

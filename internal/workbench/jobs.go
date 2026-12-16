@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"strconv"
 	"sync"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/Luk13Mad/cadts/internal/execution"
 	"github.com/Luk13Mad/cadts/internal/model"
 	"github.com/Luk13Mad/cadts/internal/remote"
+	"github.com/Luk13Mad/cadts/internal/telemetry"
 )
 
 // Runner claims queued jobs from Repo, renews leases while enforcing current
@@ -35,6 +37,7 @@ type Runner struct {
 	HeartbeatInterval  time.Duration
 	PollInterval       time.Duration
 	ProviderNamespaces map[string]string
+	Telemetry          *telemetry.Recorder
 }
 
 type connectionLimiter struct {
@@ -168,7 +171,15 @@ func classifyRetryable(err error) (bool, time.Duration) {
 }
 
 func (r Runner) Start(ctx context.Context) func() {
-	ctx, cancel := context.WithCancel(ctx)
+	return r.StartDrainable(ctx, ctx)
+}
+
+// StartDrainable separates admission (admitCtx) from active-job execution
+// (runCtx) so termination stops claiming new jobs immediately while active
+// jobs finish and keep their leases renewed until runCtx cancels.
+func (r Runner) StartDrainable(admitCtx, runCtx context.Context) func() {
+	admitCtx, cancelAdmit := context.WithCancel(admitCtx)
+	runCtx, cancelRun := context.WithCancel(runCtx)
 	var workers sync.WaitGroup
 	workerID := r.workerID()
 	leaseTTL := r.leaseTTL()
@@ -177,34 +188,42 @@ func (r Runner) Start(ctx context.Context) func() {
 	for range max(r.Workers, 1) {
 		workers.Go(func() {
 			for {
-				if ctx.Err() != nil {
+				if admitCtx.Err() != nil || runCtx.Err() != nil {
 					return
 				}
-				job, err := r.Repo.ClaimJob(ctx, workerID, leaseTTL)
+				job, err := r.Repo.ClaimJob(admitCtx, workerID, leaseTTL)
 				switch {
 				case err == nil:
-					r.runWithLimiter(ctx, job, limiter)
+					r.runWithLimiter(runCtx, job, limiter)
 					continue
 				case !errors.Is(err, ErrNoJob):
-					log.Printf("claim job: %v", err)
+					if admitCtx.Err() == nil {
+						log.Printf("claim job: %v", err)
+					}
 					select {
-					case <-ctx.Done():
+					case <-admitCtx.Done():
+						return
+					case <-runCtx.Done():
 						return
 					case <-time.After(pollInterval):
 					}
 					continue
 				}
-				ready := r.Repo.WaitForJob(ctx)
+				ready := r.Repo.WaitForJob(admitCtx)
 				if ready == nil {
 					select {
-					case <-ctx.Done():
+					case <-admitCtx.Done():
+						return
+					case <-runCtx.Done():
 						return
 					case <-time.After(pollInterval):
 					}
 					continue
 				}
 				select {
-				case <-ctx.Done():
+				case <-admitCtx.Done():
+					return
+				case <-runCtx.Done():
 					return
 				case <-ready:
 				case <-time.After(pollInterval):
@@ -212,7 +231,7 @@ func (r Runner) Start(ctx context.Context) func() {
 			}
 		})
 	}
-	return func() { cancel(); workers.Wait() }
+	return func() { cancelAdmit(); cancelRun(); workers.Wait() }
 }
 
 func (r Runner) run(ctx context.Context, job Job) {
@@ -220,7 +239,18 @@ func (r Runner) run(ctx context.Context, job Job) {
 }
 
 func (r Runner) runWithLimiter(ctx context.Context, job Job, limiter *connectionLimiter) {
-	jobCtx, cancel := context.WithCancel(ctx)
+	started := time.Now()
+	attemptID := strconv.FormatUint(job.Attempt, 10)
+	takeover := job.Attempt > uint64(job.RetryCount+1)
+	var queueAge time.Duration
+	if !job.NextEligibleAt.IsZero() && started.After(job.NextEligibleAt) {
+		queueAge = started.Sub(job.NextEligibleAt)
+	}
+	r.Telemetry.RecordJobClaim(job.Kind, job.ProjectID, job.ID, attemptID, takeover, queueAge)
+	r.Telemetry.AddActiveWorkers(1)
+	defer r.Telemetry.AddActiveWorkers(-1)
+
+	jobCtx, cancel := context.WithCancel(remote.WithJobCorrelation(ctx, job.ID, attemptID))
 	defer cancel()
 	done := make(chan struct{})
 	workerID := r.workerID()
@@ -239,6 +269,7 @@ func (r Runner) runWithLimiter(ctx context.Context, job Job, limiter *connection
 					cancel()
 					return
 				}
+				r.Telemetry.RecordLeaseRenewal()
 			}
 		}
 	}()
@@ -254,6 +285,7 @@ func (r Runner) runWithLimiter(ctx context.Context, job Job, limiter *connection
 	if err := r.Repo.RenewJob(jobCtx, job, workerID, leaseTTL); err != nil {
 		outcome.Err = err
 	} else {
+		r.Telemetry.RecordLeaseRenewal()
 		guarded.markChecked()
 		if job.Kind == "train" {
 			outcome.Version, outcome.Err = r.train(jobCtx, job, caller, guarded)
@@ -267,11 +299,33 @@ func (r Runner) runWithLimiter(ctx context.Context, job Job, limiter *connection
 	if ctx.Err() != nil {
 		return // shutdown drain: allow lease expiry so another worker reclaims cleanly
 	}
-	if outcome.Err != nil && !jobCancelledByLeaseOrUser {
-		if retryable, retryAfter := classifyRetryable(outcome.Err); retryable && job.RetryCount < r.maxRetries() {
-			outcome.RetryAt = time.Now().Add(r.backoffDelay(job.RetryCount, retryAfter))
+	terminalStatus := success
+	errMsg := ""
+	if outcome.Err != nil {
+		errMsg = outcome.Err.Error()
+		terminalStatus = failed
+		switch {
+		case jobCancelledByLeaseOrUser:
+			terminalStatus = canceled
+		case errors.Is(outcome.Err, remote.ErrReauthorization):
+			terminalStatus = waiting
+			r.Telemetry.RecordAuthWait(job.Kind, job.ProjectID, job.ID, attemptID, "", errMsg)
+			r.Telemetry.AuditEvent(ctx, "provider_auth", "denied", job.ProjectID, job.UserID, job.ID, errMsg)
+		case errors.Is(outcome.Err, application.ErrForbidden):
+			r.Telemetry.AuditEvent(ctx, "project_access", "denied", job.ProjectID, job.UserID, job.ID, errMsg)
+		default:
+			var pe *remote.ProviderError
+			if errors.As(outcome.Err, &pe) && pe.StatusCode == 403 {
+				r.Telemetry.AuditEvent(ctx, "provider_access", "denied", job.ProjectID, job.UserID, job.ID, errMsg)
+			}
+			if retryable, retryAfter := classifyRetryable(outcome.Err); retryable && job.RetryCount < r.maxRetries() {
+				terminalStatus = "retry_scheduled"
+				outcome.RetryAt = time.Now().Add(r.backoffDelay(job.RetryCount, retryAfter))
+				r.Telemetry.RecordRetry(job.Kind, job.ProjectID, job.ID, attemptID, "", errMsg)
+			}
 		}
 	}
+	r.Telemetry.RecordJobComplete(job.Kind, job.ProjectID, job.ID, attemptID, terminalStatus, time.Since(started), errMsg)
 	if err := r.Repo.CompleteJob(ctx, job, outcome); err != nil && !errors.Is(err, ErrStaleJob) {
 		log.Printf("finish job %s: %v", job.ID, err)
 	}

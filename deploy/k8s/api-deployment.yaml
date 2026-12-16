@@ -1,0 +1,85 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cadts-api
+  namespace: cadts
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: cadts-api
+  template:
+    metadata:
+      labels:
+        app: cadts-api
+    spec:
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: api
+          image: cadts:v1
+          args: ["api"]
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: cadts-config
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: db-secret
+              mountPath: /var/run/secrets/cadts/db
+              readOnly: true
+            - name: storage-secret
+              mountPath: /var/run/secrets/cadts/storage
+              readOnly: true
+            - name: oidc-secret
+              mountPath: /var/run/secrets/cadts/oidc
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: db-secret
+          secret:
+            secretName: cadts-db-credentials
+        - name: storage-secret
+          secret:
+            secretName: cadts-storage-credentials
+        - name: oidc-secret
+          secret:
+            secretName: cadts-oidc-credentials
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cadts-api
+  namespace: cadts
+spec:
+  selector:
+    app: cadts-api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

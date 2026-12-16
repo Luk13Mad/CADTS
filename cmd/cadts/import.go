@@ -84,7 +84,7 @@ func runImport(ctx context.Context, args []string, getenv func(string) string, s
 		artifacts = workbench.RemoteArtifactImporter{
 			Connections: connections,
 			Tokens:      tokens,
-			Backend:     buildTransport(connections, tokens),
+			Backend:     buildTransport(connections, tokens, nil),
 		}
 	}
 

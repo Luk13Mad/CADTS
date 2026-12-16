@@ -7,9 +7,17 @@ description: Run statistical digital twin experiments against a CADTS server ove
 
 Use this skill when acting on behalf of a scientist to author, validate, train, or query statistical digital twins through a running CADTS workbench HTTP API (`BASE`, e.g. `http://127.0.0.1:8080`).
 
-## 1. Discover Session, Projects, and Catalog First
+## 1. Discover API Schema, Session, Projects, and Catalog First
 
 Never guess model names, port signatures, project IDs, or connection IDs. Inspect them live:
+
+- Machine-readable discovery (unauthenticated read-only):
+  - `GET $BASE/openapi.json` → OpenAPI 3.1.0 specification covering `/api/v1/*`, `/auth/*`, `/healthz`, `/readyz`, `/metrics`, and `/llms.txt`.
+  - `GET $BASE/llms.txt` → concise entrypoint summary for agents.
+- Authentication:
+  - In hosted deployments, pass an OIDC Bearer token (`Authorization: Bearer $CADTS_TOKEN`) obtained for the scientist's user identity — never a shared service account.
+  - The bundled CLI wrapper `cadts client` sends `Authorization: Bearer $CADTS_TOKEN` against `$CADTS_BASE_URL` for `session`, `catalog`, `openapi`, `llms`, `projects`, `project`, `compile`, `train`, `predict`, `job`, and `wait` (supporting `-idempotency-key`).
+- Live inspection:
 
 1. `GET $BASE/api/v1/session` → returns `User`, visible `Projects` (`ID`, `Name`, `Role`), and configured provider `Connections`.
 2. `GET $BASE/api/v1/catalog` → returns `models` and `operations`, each with `version`, ordered `arguments`, and ordered `results`.
@@ -38,8 +46,8 @@ Let `P = $BASE/api/v1/projects/{project}`.
    - **Important**: If any edge has non-empty `Measured` (same-batch measurement fallbacks), explicitly report the count and affected batches/edges to the scientist before or alongside training, as fallbacks can affect interval calibration.
 
 4. **Train a version & poll the job directly**
-   - `POST $P/twins/{twin}/train` → returns `202 Accepted` with a job `ID`.
-   - Poll `GET $P/jobs/{job}` until `Status` leaves `queued` / `running`.
+   - `POST $P/twins/{twin}/train` (pass `Idempotency-Key` header on retries) → returns `202 Accepted` with a job `ID`.
+   - Poll `GET $P/jobs/{job}` (or `cadts client -project $PROJ -job $JOB wait`) until `Status` leaves `queued` / `running`.
    - Do **not** spam `GET $P` in a tight loop while polling.
    - On `succeeded`, use `job.VersionID` for predictions.
    - On `awaiting_authorization`, **stop and ask the scientist to renew provider authorization**, then call `POST $P/jobs/{job}/reauthorize`.

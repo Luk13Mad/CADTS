@@ -1,0 +1,11 @@
+.git
+.gitignore
+.cadts-local
+web/dist
+web/node_modules
+internal/proprietary
+calibration
+cmd/cadts/engine_proprietary.go
+internal/workbench/engine_proprietary_test.go
+scratch
+*.tmp

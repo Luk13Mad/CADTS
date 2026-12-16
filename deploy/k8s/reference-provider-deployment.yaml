@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cadts-reference-provider
+  namespace: cadts
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: cadts-reference-provider
+  template:
+    metadata:
+      labels:
+        app: cadts-reference-provider
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: reference-provider
+          image: cadts:v1
+          args: ["reference-provider"]
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: cadts-config
+          env:
+            - name: CADTS_OIDC_AUDIENCE
+              value: "cadts-reference"
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: storage-secret
+              mountPath: /var/run/secrets/cadts/storage
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: storage-secret
+          secret:
+            secretName: cadts-storage-credentials
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cadts-reference-provider
+  namespace: cadts
+spec:
+  selector:
+    app: cadts-reference-provider
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

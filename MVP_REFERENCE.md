@@ -122,6 +122,8 @@ The API scopes twins, datasets, versions and jobs through their stored project I
 
 | Method and path | Behavior |
 | --- | --- |
+| `GET /healthz`, `GET /readyz`, `GET /metrics` | Process liveness, dependency-checked readiness (returns `503` on failure or drain), and Prometheus metrics (also exposed on worker `CADTS_WORKER_HEALTH_ADDRESS`). |
+| `GET /openapi.json`, `GET /llms.txt` | Unauthenticated read-only OpenAPI 3.1.0 schema and concise agent discovery index. |
 | `GET /api/v1/session` | Returns the current user, visible project IDs and roles, and the server-configured connection IDs. |
 | `GET /api/v1/catalog` | Returns the active model and operation descriptor catalog (`models`, `operations`) for DAG authoring and runtime discovery. |
 | `GET P` | Returns a project view with permitted twins, lightweight dataset summaries (`ID`, `Name`, `TableNames`), published version summaries and job summaries. |

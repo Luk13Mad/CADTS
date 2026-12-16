@@ -16,6 +16,7 @@ import (
 
 	"github.com/Luk13Mad/cadts/internal/data"
 	"github.com/Luk13Mad/cadts/internal/model"
+	"github.com/Luk13Mad/cadts/internal/telemetry"
 )
 
 var ErrReauthorization = errors.New("provider authorization is required")
@@ -69,10 +70,31 @@ func (f CredentialFunc) Token(ctx context.Context, c model.Caller, id string, co
 	return f(ctx, c, id, conn, scope)
 }
 
+type jobCorrelationKey struct{}
+
+type jobCorrelation struct {
+	jobID     string
+	attemptID string
+}
+
+// WithJobCorrelation attaches job and attempt identifiers to ctx for provider
+// telemetry and request correlation headers (never sensitive credentials).
+func WithJobCorrelation(ctx context.Context, jobID, attemptID string) context.Context {
+	return context.WithValue(ctx, jobCorrelationKey{}, jobCorrelation{jobID: jobID, attemptID: attemptID})
+}
+
+func jobCorrelationFromContext(ctx context.Context) (string, string) {
+	if v, ok := ctx.Value(jobCorrelationKey{}).(jobCorrelation); ok {
+		return v.jobID, v.attemptID
+	}
+	return "", ""
+}
+
 type Transport struct {
 	Connections map[string]Connection
 	Credentials Credentials
 	Client      *http.Client
+	Telemetry   *telemetry.Recorder
 }
 
 type fitRequest struct {
@@ -118,7 +140,14 @@ func (t Transport) ResidualScales(ctx context.Context, c model.Caller, h model.F
 	return
 }
 
-func (t Transport) send(ctx context.Context, caller model.Caller, id, operation string, payload, result any) error {
+func (t Transport) send(ctx context.Context, caller model.Caller, id, operation string, payload, result any) (err error) {
+	started := time.Now()
+	jobID, attemptID := jobCorrelationFromContext(ctx)
+	defer func() {
+		if t.Telemetry != nil {
+			t.Telemetry.RecordProviderCall(ctx, id, operation, classifyProviderOutcome(err), jobID, attemptID, time.Since(started), err)
+		}
+	}()
 	connection, ok := t.Connections[id]
 	if !ok || t.Credentials == nil {
 		return fmt.Errorf("unknown or unconfigured provider connection %q", id)
@@ -149,6 +178,12 @@ func (t Transport) send(ctx context.Context, caller model.Caller, id, operation 
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+token)
+	if jobID != "" {
+		request.Header.Set("X-CADTS-Job-ID", jobID)
+	}
+	if attemptID != "" {
+		request.Header.Set("X-CADTS-Attempt-ID", attemptID)
+	}
 	response, err := noRedirectClient(t.Client).Do(request)
 	if err != nil {
 		return &ProviderError{
@@ -249,20 +284,26 @@ type Backend interface {
 
 // Handler delegates caller authorization to an adapter before any model operation.
 func Handler(backend Backend, authorize func(*http.Request, model.Caller) bool) http.Handler {
+	return HandlerWithTelemetry(backend, authorize, nil)
+}
+
+// HandlerWithTelemetry delegates caller authorization and records bounded-label
+// provider metrics and correlated JSON logs when rec is non-nil.
+func HandlerWithTelemetry(backend Backend, authorize func(*http.Request, model.Caller) bool, rec *telemetry.Recorder) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/fit", handleOp(authorize, func(r *fitRequest) model.Caller { return r.Caller },
+	mux.HandleFunc("POST /v1/fit", handleOp("fit", rec, authorize, func(r *fitRequest) model.Caller { return r.Caller },
 		func(ctx context.Context, r fitRequest) (any, error) {
 			return backend.Fit(ctx, r.Caller, r.Fit)
 		}))
-	mux.HandleFunc("POST /v1/mean", handleOp(authorize, func(r *meanRequest) model.Caller { return r.Caller },
+	mux.HandleFunc("POST /v1/mean", handleOp("mean", rec, authorize, func(r *meanRequest) model.Caller { return r.Caller },
 		func(ctx context.Context, r meanRequest) (any, error) {
 			return backend.Mean(ctx, r.Caller, r.Handle, r.Inputs)
 		}))
-	mux.HandleFunc("POST /v1/sample", handleOp(authorize, func(r *sampleRequest) model.Caller { return r.Caller },
+	mux.HandleFunc("POST /v1/sample", handleOp("sample", rec, authorize, func(r *sampleRequest) model.Caller { return r.Caller },
 		func(ctx context.Context, r sampleRequest) (any, error) {
 			return backend.SampleObserved(ctx, r.Caller, r.Handle, r.Inputs, r.Seed)
 		}))
-	mux.HandleFunc("POST /v1/scale", handleOp(authorize, func(r *scaleRequest) model.Caller { return r.Caller },
+	mux.HandleFunc("POST /v1/scale", handleOp("scale", rec, authorize, func(r *scaleRequest) model.Caller { return r.Caller },
 		func(ctx context.Context, r scaleRequest) (any, error) {
 			return backend.ResidualScales(ctx, r.Caller, r.Handle)
 		}))
@@ -270,34 +311,88 @@ func Handler(backend Backend, authorize func(*http.Request, model.Caller) bool) 
 }
 
 func handleOp[Req any](
+	operation string,
+	rec *telemetry.Recorder,
 	authorize func(*http.Request, model.Caller) bool,
 	callerOf func(*Req) model.Caller,
 	run func(context.Context, Req) (any, error),
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
+		jobID := strings.TrimSpace(r.Header.Get("X-CADTS-Job-ID"))
+		attemptID := strings.TrimSpace(r.Header.Get("X-CADTS-Attempt-ID"))
 		var req Req
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<20))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&req); err != nil {
+			if rec != nil {
+				rec.RecordProviderCall(r.Context(), "server", operation, "invalid", jobID, attemptID, time.Since(started), err)
+			}
 			writeProviderJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid provider request: " + err.Error()})
 			return
 		}
 		if err := decoder.Decode(new(any)); err != io.EOF {
+			if rec != nil {
+				rec.RecordProviderCall(r.Context(), "server", operation, "invalid", jobID, attemptID, time.Since(started), errors.New("trailing data"))
+			}
 			writeProviderJSON(w, http.StatusBadRequest, map[string]string{"error": "unexpected trailing data in provider request"})
 			return
 		}
 		caller := callerOf(&req)
 		if caller.ProjectID == "" || caller.UserID == "" || authorize == nil || !authorize(r, caller) {
+			if rec != nil {
+				rec.RecordProviderCall(r.Context(), "server", operation, "denied", jobID, attemptID, time.Since(started), ErrReauthorization)
+			}
 			writeProviderJSON(w, http.StatusUnauthorized, map[string]string{"error": "provider credentials rejected"})
 			return
 		}
 		response, err := run(r.Context(), req)
 		if err != nil {
+			if rec != nil {
+				rec.RecordProviderCall(r.Context(), "server", operation, classifyProviderOutcome(err), jobID, attemptID, time.Since(started), err)
+			}
 			writeProviderJSON(w, providerStatus(err), map[string]string{"error": err.Error()})
 			return
 		}
+		if rec != nil {
+			rec.RecordProviderCall(r.Context(), "server", operation, "ok", jobID, attemptID, time.Since(started), nil)
+		}
 		writeProviderJSON(w, http.StatusOK, response)
 	}
+}
+
+func classifyProviderOutcome(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	if errors.Is(err, ErrReauthorization) {
+		return "reauth"
+	}
+	var pe *ProviderError
+	if errors.As(err, &pe) {
+		switch {
+		case pe.StatusCode == http.StatusForbidden:
+			return "denied"
+		case pe.Retryable:
+			return "retryable_error"
+		case pe.StatusCode == http.StatusConflict || errors.Is(err, model.ErrConflict):
+			return "conflict"
+		case pe.StatusCode == http.StatusNotFound || errors.Is(err, model.ErrNotFound):
+			return "not_found"
+		case errors.Is(err, model.ErrInvalidInput):
+			return "invalid"
+		}
+	}
+	if errors.Is(err, model.ErrConflict) {
+		return "conflict"
+	}
+	if errors.Is(err, model.ErrNotFound) {
+		return "not_found"
+	}
+	if errors.Is(err, model.ErrInvalidInput) {
+		return "invalid"
+	}
+	return "error"
 }
 
 func providerStatus(err error) int {

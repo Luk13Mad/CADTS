@@ -20,9 +20,11 @@ import (
 )
 
 // Provider serves Gaussian OLS recipes. Joint results use independent residual
-// errors conditional on the predictors. A directory enables durable artifacts.
+// errors conditional on the predictors. Store shares fitted artifacts across
+// replicas; Directory enables durable local disk artifacts.
 type Provider struct {
 	Directory string
+	Store     ArtifactStore
 	memory    *sync.Map
 }
 
@@ -75,7 +77,7 @@ func (p Provider) Fit(ctx context.Context, caller model.Caller, req model.FitReq
 	key, _ := json.Marshal([]string{caller.ProjectID, req.Recipe.ConnectionID, req.RequestID})
 	handle := model.FitHandle{ConnectionID: req.Recipe.ConnectionID, ID: hash(key)}
 	digest := hash(encoded)
-	if existing, err := p.read(caller, handle); err == nil {
+	if existing, err := p.read(ctx, caller, handle); err == nil {
 		if existing.RequestDigest != digest {
 			return model.FitHandle{}, fmt.Errorf("%w: fit request ID already used with different inputs", model.ErrConflict)
 		}
@@ -97,7 +99,7 @@ func (p Provider) Fit(ctx context.Context, caller model.Caller, req model.FitReq
 		return model.FitHandle{}, fmt.Errorf("%w: %v", model.ErrInvalidInput, err)
 	}
 	fit := artifact{digest, descriptor.Arguments, quadratic, center, scale, responses}
-	if err := p.write(caller, handle, fit); err != nil {
+	if err := p.write(ctx, caller, handle, fit); err != nil {
 		return model.FitHandle{}, err
 	}
 	return handle, nil
@@ -112,7 +114,7 @@ func (p Provider) SampleObserved(ctx context.Context, caller model.Caller, handl
 }
 
 func (p Provider) evaluate(ctx context.Context, caller model.Caller, handle model.FitHandle, inputs data.Batch, seed *uint64) (data.Batch, error) {
-	fit, err := p.read(caller, handle)
+	fit, err := p.read(ctx, caller, handle)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return data.Batch{}, fmt.Errorf("%w: %s", model.ErrNotFound, handle.ID)
@@ -149,7 +151,7 @@ func (p Provider) ResidualScales(ctx context.Context, caller model.Caller, handl
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	fit, err := p.read(caller, handle)
+	fit, err := p.read(ctx, caller, handle)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("%w: %s", model.ErrNotFound, handle.ID)
@@ -168,22 +170,34 @@ func hash(value []byte) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func (p Provider) path(caller model.Caller, handle model.FitHandle) (string, error) {
-	if caller.ProjectID == "" || caller.UserID == "" || (p.Directory == "" && p.memory == nil) {
+func (p Provider) artifactKey(caller model.Caller, handle model.FitHandle) (string, error) {
+	if caller.ProjectID == "" || caller.UserID == "" || (p.Directory == "" && p.Store == nil && p.memory == nil) {
 		return "", fmt.Errorf("%w: provider requires caller identity and an artifact store", model.ErrInvalidInput)
 	}
 	if err := handle.Validate(); err != nil {
 		return "", fmt.Errorf("%w: %v", model.ErrInvalidInput, err)
 	}
 	key, _ := json.Marshal([]string{caller.ProjectID, handle.ConnectionID, handle.ID})
-	return filepath.Join(p.Directory, hash(key)+".json"), nil
+	return hash(key) + ".json", nil
 }
 
-func (p Provider) read(caller model.Caller, handle model.FitHandle) (artifact, error) {
-	path, err := p.path(caller, handle)
+func (p Provider) read(ctx context.Context, caller model.Caller, handle model.FitHandle) (artifact, error) {
+	name, err := p.artifactKey(caller, handle)
 	if err != nil {
 		return artifact{}, err
 	}
+	if p.Store != nil {
+		encoded, err := p.Store.Get(ctx, name)
+		if err != nil {
+			return artifact{}, err
+		}
+		var fit artifact
+		if err := json.Unmarshal(encoded, &fit); err != nil {
+			return artifact{}, err
+		}
+		return fit, nil
+	}
+	path := filepath.Join(p.Directory, name)
 	if p.memory != nil {
 		if value, ok := p.memory.Load(path); ok {
 			return value.(artifact), nil
@@ -201,11 +215,32 @@ func (p Provider) read(caller model.Caller, handle model.FitHandle) (artifact, e
 	return fit, nil
 }
 
-func (p Provider) write(caller model.Caller, handle model.FitHandle, fit artifact) error {
-	path, err := p.path(caller, handle)
+func (p Provider) write(ctx context.Context, caller model.Caller, handle model.FitHandle, fit artifact) error {
+	name, err := p.artifactKey(caller, handle)
 	if err != nil {
 		return err
 	}
+	if p.Store != nil {
+		encoded, err := json.Marshal(fit)
+		if err != nil {
+			return err
+		}
+		existingRaw, inserted, err := p.Store.PutIfAbsent(ctx, name, encoded)
+		if err != nil {
+			return err
+		}
+		if !inserted {
+			var existing artifact
+			if err := json.Unmarshal(existingRaw, &existing); err != nil {
+				return err
+			}
+			if existing.RequestDigest != fit.RequestDigest {
+				return fmt.Errorf("%w: fit request ID already used with different inputs", model.ErrConflict)
+			}
+		}
+		return nil
+	}
+	path := filepath.Join(p.Directory, name)
 	if p.memory != nil {
 		value, loaded := p.memory.LoadOrStore(path, fit)
 		if loaded && value.(artifact).RequestDigest != fit.RequestDigest {
@@ -235,7 +270,7 @@ func (p Provider) write(caller model.Caller, handle model.FitHandle, fit artifac
 		if !errors.Is(err, fs.ErrExist) {
 			return err
 		}
-		existing, err := p.read(caller, handle)
+		existing, err := p.read(ctx, caller, handle)
 		if err != nil {
 			return err
 		}

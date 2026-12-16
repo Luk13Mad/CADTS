@@ -1,0 +1,24 @@
+# CADTS — Composable Statistical Digital Twins
+
+> Machine-readable API schema and workflow discovery for automated clients and AI scientist agents.
+
+## Machine-Readable Endpoints
+- OpenAPI 3.1.0 specification: `/openapi.json`
+- Current session, projects, and active connections: `GET /api/v1/session`
+- Registered operations & model provider recipes: `GET /api/v1/catalog`
+- Process probes: `GET /healthz` (liveness), `GET /readyz` (readiness)
+- Prometheus telemetry: `GET /metrics`
+
+## Authentication
+- Programmatic CLI / agents (`cadts client`): `Authorization: Bearer <OIDC_ACCESS_TOKEN>` (local profile accepts `Authorization: Bearer local-owner` when configured for development only).
+- Browser sessions: `/auth/login` (OIDC Authorization Code + PKCE) with `cadts_session` cookie and `X-CSRF-Token` on mutations.
+- Re-consent for expired/revoked delegated provider grants: `/auth/reconsent` followed by `POST /api/v1/projects/{project}/jobs/{job}/reauthorize`.
+
+## Typical Experiment Workflow
+1. Inspect `GET /api/v1/session` and `GET /api/v1/catalog`.
+2. Compile a `DAGSpec` via `POST /api/v1/projects/{project}/compile` and save it via `POST /api/v1/projects/{project}/twins`.
+3. Upload observations via `POST /api/v1/projects/{project}/datasets` and check provenance via `POST /api/v1/projects/{project}/twins/{twin}/training-preview`.
+4. Submit `POST /api/v1/projects/{project}/twins/{twin}/train` (optionally with `Idempotency-Key`) and poll `GET /api/v1/projects/{project}/jobs/{job}`.
+5. Submit `POST /api/v1/projects/{project}/twins/{twin}/predict` with a trained `VersionID`, `Level` (`0` for point prediction or `(0, 1)` for `studentized-bootstrap/v1` intervals), and `Targets`, then poll until `succeeded`.
+
+See `skills/cadts-experiments/SKILL.md` in the repository for complete CLI and schema examples.

@@ -367,3 +367,120 @@ func TestImportCommandDryRunAndValidation(t *testing.T) {
 		t.Fatalf("unexpected import execute report: %+v", report)
 	}
 }
+
+func TestLocalProbesOpenAPIAndClientCLI(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	addrCh := make(chan string, 1)
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- runCommand(ctx, []string{"local", "-data", dir, "-listen", "127.0.0.1:0"}, func(string) string { return "" }, func(addr string) {
+			addrCh <- addr
+		})
+	}()
+	addr := waitAddr(t, addrCh)
+	base := "http://" + addr
+
+	// Probe endpoints and machine-readable API discovery endpoints respond cleanly.
+	for _, path := range []string{"/healthz", "/readyz", "/metrics", "/openapi.json", "/llms.txt"} {
+		resp, err := http.Get(base + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", path, resp.StatusCode)
+		}
+	}
+
+	// cadts client talks cleanly over /api/v1 without bypassing auth.
+	env := func(key string) string {
+		switch key {
+		case "CADTS_BASE_URL":
+			return base
+		case "CADTS_TOKEN":
+			return "dev-token"
+		default:
+			return ""
+		}
+	}
+	var out bytes.Buffer
+	if err := runClient(ctx, []string{"session"}, env, &out); err != nil {
+		t.Fatalf("client session: %v", err)
+	}
+	if !strings.Contains(out.String(), "local-owner") {
+		t.Fatalf("unexpected client session output: %s", out.String())
+	}
+
+	out.Reset()
+	if err := runClient(ctx, []string{"openapi"}, env, &out); err != nil {
+		t.Fatalf("client openapi: %v", err)
+	}
+	if !strings.Contains(out.String(), `"3.1.0"`) {
+		t.Fatalf("unexpected client openapi output: %s", out.String())
+	}
+
+	specFile := filepath.Join(dir, "spec.json")
+	if err := os.WriteFile(specFile, []byte(`{"version":"v1","stages":[{"id":"s","inputs":["x"],"outputs":["y"],"models":[{"id":"m","modelRef":"linear/v1","inputs":{"x":"x"},"outputs":{"y":"y"}}]}],"externalInputs":{"x":[{"stage":"s","port":"x"}]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := runClient(ctx, []string{"-project", "local", "-file", specFile, "compile"}, env, &out); err != nil {
+		t.Fatalf("client compile: %v", err)
+	}
+	if !strings.Contains(out.String(), `"steps"`) || !strings.Contains(out.String(), `"digest"`) {
+		t.Fatalf("unexpected client compile output: %s", out.String())
+	}
+
+	// Shutdown transitions /readyz cleanly via StartDrain and closes listener.
+	cancel()
+	waitDone(t, doneCh)
+}
+
+func TestWorkerHealthServer(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	cfgPath := filepath.Join(dir, "worker.json")
+	if err := os.WriteFile(cfgPath, []byte(`{
+		"version":"v1",
+		"profile":"local",
+		"database":{"driver":"local","localStateDir":"`+filepath.ToSlash(filepath.Join(dir, "state"))+`"},
+		"worker":{"id":"w-probe","concurrency":1,"healthAddress":"127.0.0.1:19876","drainTimeoutSec":2}
+	}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCommand(ctx, []string{"migrate", "-data", dir}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	readyCh := make(chan string, 1)
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- runCommand(ctx, []string{"worker", "-config", cfgPath}, func(string) string { return "" }, func(id string) {
+			readyCh <- id
+		})
+	}()
+	waitAddr(t, readyCh)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		resp, err := http.Get("http://127.0.0.1:19876/readyz")
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("worker /readyz never became 200 OK")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	cancel()
+	waitDone(t, doneCh)
+}
