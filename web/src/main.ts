@@ -1,13 +1,13 @@
 import { Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
 import { bootstrapApplication } from '@angular/platform-browser';
 import { FormsModule } from '@angular/forms';
-import { Alignment, Batch, Dataset, Example, ExampleEntry, Job, Plan, Port, Session, TrainingInput, Workspace } from './types';
+import { Alignment, Batch, Dataset, Example, ExampleEntry, Job, Plan, Port, ProjectMember, Session, TrainingInput, Workspace } from './types';
 import { readCSV } from './csv';
 import { DagGraph } from './dag-graph';
 import { PredictionChart } from './prediction-chart';
 
-type Tab = 'Twin' | 'Training' | 'Prediction' | 'Jobs';
-const tabs: Tab[] = ['Twin', 'Training', 'Prediction', 'Jobs'];
+type Tab = 'Twin' | 'Training' | 'Prediction' | 'Jobs' | 'Members';
+const tabs: Tab[] = ['Twin', 'Training', 'Prediction', 'Jobs', 'Members'];
 const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 const numberFormat = new Intl.NumberFormat(undefined, {maximumSignificantDigits: 7});
 
@@ -36,7 +36,12 @@ class App implements OnInit {
   readonly targets = signal<Port[]>([]);
   readonly project = computed(() => this.work()?.Project);
   readonly canTrain = computed(() => ['owner', 'creator'].includes(this.work()?.Project.Role ?? ''));
-  readonly visibleTabs = computed(() => this.canTrain() ? tabs : tabs.filter(tab => tab !== 'Training'));
+  readonly isOwner = computed(() => this.work()?.Project.Role === 'owner');
+  readonly visibleTabs = computed(() => tabs.filter(tab =>
+    (tab !== 'Training' || this.canTrain()) && (tab !== 'Members' || this.isOwner())
+  ));
+  readonly creatingProject = signal(false);
+  readonly members = signal<ProjectMember[]>([]);
   readonly twin = computed(() => this.work()?.Twins.find(twin => twin.ID === this.twinID()));
   readonly versions = computed(() => this.work()?.Versions.filter(version => version.TwinID === this.twinID()) ?? []);
   readonly version = computed(() => this.versions().find(version => version.ID === this.versionID()));
@@ -75,9 +80,13 @@ class App implements OnInit {
     Twin: 'Define the process graph and how its model inputs and outputs connect.',
     Training: 'Bind observed outputs by batch ID, then fit a new version.',
     Prediction: 'Run scenarios against a saved version of this twin.',
-    Jobs: 'Inspect work in progress and open completed predictions.'
+    Jobs: 'Inspect work in progress and open completed predictions.',
+    Members: 'Manage project roles for Owners, Creators, and Consumers.'
   };
 
+  newProjectName = '';
+  memberUserID = '';
+  memberRole: ProjectMember['Role'] = 'creator';
   name = '';
   spec = '';
   datasetName = '';
@@ -167,6 +176,85 @@ class App implements OnInit {
     return this.act(() => this.openProject(id));
   }
 
+  selectTab(tab: Tab) {
+    this.currentTab.set(tab);
+    if (tab === 'Members' && this.isOwner()) {
+      void this.act(() => this.loadMembers());
+    }
+  }
+
+  async createProject() {
+    const name = this.newProjectName.trim();
+    if (!name) return;
+    await this.act(async () => {
+      const created = await this.request<{ID: string}>('/api/v1/projects', 'POST', {Name: name});
+      const session = await this.request<Session>('/api/v1/session');
+      this.session.set(session);
+      this.newProjectName = '';
+      this.creatingProject.set(false);
+      await this.openProject(created.ID);
+      this.message.set(`Project "${name}" created.`);
+    });
+  }
+
+  async loadMembers() {
+    if (!this.isOwner()) {
+      this.members.set([]);
+      return;
+    }
+    const members = await this.request<ProjectMember[]>(this.projectURL('/members'));
+    this.members.set(members);
+  }
+
+  async setMemberRole(userID: string, role: ProjectMember['Role'] | '') {
+    const target = userID.trim();
+    if (!target) return;
+    await this.act(async () => {
+      await this.request<void>(this.projectURL(`/members/${encodeURIComponent(target)}`), 'PUT', {Role: role});
+      this.memberUserID = '';
+      await this.loadMembers();
+      this.message.set(role ? `Updated membership for ${target}.` : `Removed ${target} from project.`);
+    });
+  }
+
+  async loadMoreJobs() {
+    const cursor = this.work()?.NextJobsCursor;
+    if (!cursor) return;
+    await this.act(async () => {
+      const next = await this.request<Workspace>(this.projectURL(`?jobsCursor=${encodeURIComponent(cursor)}`));
+      this.work.update(current => {
+        if (!current) return next;
+        const seen = new Set(current.Jobs.map(item => item.ID));
+        const appended = next.Jobs.filter(item => !seen.has(item.ID));
+        return {
+          ...current,
+          Jobs: [...current.Jobs, ...appended],
+          TotalJobs: next.TotalJobs ?? current.TotalJobs,
+          NextJobsCursor: next.NextJobsCursor
+        };
+      });
+    });
+  }
+
+  async loadMoreVersions() {
+    const cursor = this.work()?.NextVersionsCursor;
+    if (!cursor) return;
+    await this.act(async () => {
+      const next = await this.request<Workspace>(this.projectURL(`?versionsCursor=${encodeURIComponent(cursor)}`));
+      this.work.update(current => {
+        if (!current) return next;
+        const seen = new Set(current.Versions.map(item => item.ID));
+        const appended = next.Versions.filter(item => !seen.has(item.ID));
+        return {
+          ...current,
+          Versions: [...current.Versions, ...appended],
+          TotalVersions: next.TotalVersions ?? current.TotalVersions,
+          NextVersionsCursor: next.NextVersionsCursor
+        };
+      });
+    });
+  }
+
   manualRefresh() {
     return this.act(() => this.refresh());
   }
@@ -190,6 +278,7 @@ class App implements OnInit {
   async openProject(id: string) {
     this.projectID.set(id);
     this.work.set(null);
+    this.members.set([]);
     this.selectTwin('');
     this.selectDataset('');
     this.datasetName = '';
@@ -198,6 +287,9 @@ class App implements OnInit {
     this.inputRows = pretty({IDs: ['scenario-1'], Columns: []});
     history.replaceState(null, '', `/projects/${encodeURIComponent(id)}`);
     await this.refresh();
+    if (this.isOwner()) {
+      await this.loadMembers();
+    }
     this.selectTwin(this.work()?.Twins[0]?.ID ?? '');
     this.currentTab.set(this.canTrain() ? 'Twin' : 'Prediction');
   }

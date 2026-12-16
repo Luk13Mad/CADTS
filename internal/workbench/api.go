@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 
 	"github.com/Luk13Mad/cadts/internal/application"
 	"github.com/Luk13Mad/cadts/internal/execution"
@@ -42,7 +43,10 @@ func (a API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/session", a.withUser(a.session))
 	mux.HandleFunc("GET /api/v1/catalog", a.withUser(a.catalog))
+	mux.HandleFunc("POST /api/v1/projects", a.withUser(a.createProject))
 	mux.HandleFunc("GET /api/v1/projects/{project}", a.withUser(a.project))
+	mux.HandleFunc("GET /api/v1/projects/{project}/members", a.withUser(a.listMembers))
+	mux.HandleFunc("PUT /api/v1/projects/{project}/members/{member}", a.withUser(a.setMember))
 	mux.HandleFunc("POST /api/v1/projects/{project}/compile", a.withUser(a.compile))
 	mux.HandleFunc("POST /api/v1/projects/{project}/twins", a.withUser(a.saveTwin))
 	mux.HandleFunc("PUT /api/v1/projects/{project}/twins/{twin}", a.withUser(a.saveTwin))
@@ -53,7 +57,6 @@ func (a API) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/projects/{project}/twins/{twin}/train", a.withUser(a.queueTrain))
 	mux.HandleFunc("POST /api/v1/projects/{project}/twins/{twin}/training-preview", a.withUser(a.previewTraining))
 	mux.HandleFunc("POST /api/v1/projects/{project}/twins/{twin}/predict", a.withUser(a.queuePrediction))
-	mux.HandleFunc("PUT /api/v1/projects/{project}/members/{member}", a.withUser(a.setMember))
 	mux.HandleFunc("GET /api/v1/projects/{project}/jobs/{job}", a.withUser(a.job))
 	mux.HandleFunc("POST /api/v1/projects/{project}/jobs/{job}/cancel", a.withUser(a.updateJob))
 	mux.HandleFunc("POST /api/v1/projects/{project}/jobs/{job}/reauthorize", a.withUser(a.updateJob))
@@ -163,8 +166,63 @@ func (a API) catalog(w http.ResponseWriter, _ *http.Request, _ string) error {
 	return nil
 }
 
+func parseLimitParam(raw string) (int, error) {
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, invalid("invalid page limit")
+	}
+	if n <= 0 || n > MaxPageLimit {
+		return 0, invalid("page limit out of range")
+	}
+	return n, nil
+}
+
+func (a API) createProject(w http.ResponseWriter, r *http.Request, user string) error {
+	var input struct {
+		Name string `json:"Name"`
+	}
+	if err := decode(w, r, &input); err != nil {
+		return err
+	}
+	created, err := a.Repo.CreateProject(r.Context(), user, input.Name)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusCreated, created)
+	return nil
+}
+
+func (a API) listMembers(w http.ResponseWriter, r *http.Request, user string) error {
+	members, err := a.Repo.ListMembers(r.Context(), r.PathValue("project"), user)
+	if err != nil {
+		return err
+	}
+	if members == nil {
+		members = []ProjectMember{}
+	}
+	writeJSON(w, http.StatusOK, members)
+	return nil
+}
+
 func (a API) project(w http.ResponseWriter, r *http.Request, user string) error {
-	view, err := a.Repo.ProjectView(r.Context(), r.PathValue("project"), user)
+	q := r.URL.Query()
+	jobsLimit, err := parseLimitParam(q.Get("jobsLimit"))
+	if err != nil {
+		return err
+	}
+	versionsLimit, err := parseLimitParam(q.Get("versionsLimit"))
+	if err != nil {
+		return err
+	}
+	view, err := a.Repo.ProjectView(r.Context(), r.PathValue("project"), user, ProjectQuery{
+		JobsLimit:      jobsLimit,
+		JobsCursor:     q.Get("jobsCursor"),
+		VersionsLimit:  versionsLimit,
+		VersionsCursor: q.Get("versionsCursor"),
+	})
 	if err != nil {
 		return err
 	}

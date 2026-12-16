@@ -83,8 +83,13 @@ label { font-weight: 600; }
 .brand { color: white; text-decoration: none; display: flex; align-items: center; gap: .65rem; font-size: 1.12rem; font-weight: 800; }
 .brand-mark { display: grid; place-items: center; width: 31px; height: 31px; border-radius: 8px; background: #72d7bb; color: #14283a; }
 .brand-subtitle { color: #c8d9e9; font-size: .91rem; font-weight: 500; padding-left: .65rem; border-left: 1px solid #4d657c; }
-.account { display: flex; align-items: center; gap: .65rem; font-size: .86rem; }
+.account { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; font-size: .86rem; }
 .account select { background: #223c50; color: white; border-color: #536b80; max-width: 14rem; }
+.topbar-btn { background: #223c50; color: #eef5fa; border-color: #536b80; padding: .4rem .7rem; font-size: .82rem; }
+.topbar-btn:hover:not(:disabled) { background: #2d4d66; border-color: #708da6; }
+.project-create-inline { display: inline-flex; align-items: center; gap: .4rem; }
+.project-create-inline input { background: #1e3547; color: white; border-color: #536b80; padding: .35rem .55rem; width: 10rem; }
+.pagination-row { margin-top: .8rem; display: flex; justify-content: flex-end; }
 .user { color: #d1e0ee; margin-left: .4rem; }
 .layout { min-height: calc(100vh - 66px); display: grid; grid-template-columns: clamp(180px, 20vw, 260px) minmax(0, 1fr); }
 .sidebar { border-right: 1px solid var(--line); background: #f9fbfd; padding: 1.2rem .9rem; display: flex; flex-direction: column; }

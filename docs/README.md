@@ -6,12 +6,22 @@ This directory mirrors the Go implementation in [internal/](../internal) for hum
 
 ```mermaid
 flowchart LR
-    CMD["cmd/cadts\n(local|api|worker|reference-provider|migrate)"] --> CFG["internal/config"]
+    CMD["cmd/cadts\n(local|api|worker|reference-provider|migrate|import)"] --> CFG["internal/config"]
     CMD --> WB["internal/workbench"]
+    CMD --> PG["internal/postgres"]
+    CMD --> ST["internal/storage"]
     CMD --> REF["internal/reference"]
     CMD --> REM["internal/remote"]
     CMD --> EX["internal/execution"]
     CMD --> PROC["internal/process"]
+
+    PG --> WB
+    PG --> APP
+    PG --> EX
+    PG --> MOD
+    PG --> PROC
+    PG --> REM
+    ST --> WB
 
     CFG --> REM
     CFG --> WB
@@ -46,5 +56,7 @@ flowchart LR
 | [execution/](execution/README.md) | [internal/execution](../internal/execution) | Pluggable `Engine` interface, transforms, manifest format, and pruned mean execution |
 | [remote/](remote/README.md) | [internal/remote](../internal/remote) | Batched `/v1/{fit,mean,sample,scale}` HTTP client/server and RFC 8693 `TokenExchange` |
 | [reference/](reference/README.md) | [internal/reference](../internal/reference) | Built-in catalog, idempotent fit artifact storage, QR-based Gaussian OLS fitting & sampling |
-| [config/](config/README.md) | [internal/config](../internal/config) | Versioned `v1` startup configuration, JSON/env/secret-file loading, alias resolution, and role validation (`local`, `api`, `worker`, `reference-provider`, `migrate`) |
-| [workbench/](workbench/README.md) | [internal/workbench](../internal/workbench) | `APIRepository` / `WorkerRepository` / `PayloadStore` contracts, local `Store`, proxy-aware `OriginPolicy`, `/api/v1` HTTP API, leased `Runner` |
+| [config/](config/README.md) | [internal/config](../internal/config) | Versioned `v1` startup configuration, JSON/env/secret-file loading, alias resolution, and role validation (`local`, `api`, `worker`, `reference-provider`, `migrate`, `import`) |
+| [postgres/](postgres/README.md) | [internal/postgres](../internal/postgres) | Versioned PostgreSQL migrations, `CheckSchema`, transactional `APIRepository` / `WorkerRepository` / `ImportRepository`, and normalized `job_fit_checkpoints` |
+| [storage/](storage/README.md) | [internal/storage](../internal/storage) | S3-compatible AWS SigV4 `PayloadStore` / `ListablePayloadStore` implementation with conditional create and SHA-256 verification |
+| [workbench/](workbench/README.md) | [internal/workbench](../internal/workbench) | `APIRepository` / `WorkerRepository` / `PayloadStore` contracts, local `Store`, offline workspace importer (`cadts import`), proxy-aware `OriginPolicy`, `/api/v1` HTTP API, leased `Runner` |

@@ -18,6 +18,7 @@ import (
 
 	"github.com/Luk13Mad/cadts/internal/config"
 	"github.com/Luk13Mad/cadts/internal/model"
+	"github.com/Luk13Mad/cadts/internal/postgres"
 	"github.com/Luk13Mad/cadts/internal/process"
 	"github.com/Luk13Mad/cadts/internal/reference"
 	"github.com/Luk13Mad/cadts/internal/remote"
@@ -51,9 +52,11 @@ func runCommand(ctx context.Context, args []string, getenv func(string) string, 
 	case config.RoleReferenceProvider:
 		return runReferenceProvider(ctx, args, getenv, onReady)
 	case config.RoleMigrate:
-		return runMigrate(args, getenv)
+		return runMigrate(ctx, args, getenv)
+	case config.RoleImport:
+		return runImport(ctx, args, getenv, os.Stdout)
 	default:
-		return fmt.Errorf("unknown subcommand %q (expected local, api, worker, reference-provider, or migrate)", subcommand)
+		return fmt.Errorf("unknown subcommand %q (expected local, api, worker, reference-provider, migrate, or import)", subcommand)
 	}
 }
 
@@ -287,7 +290,12 @@ func runAPI(ctx context.Context, args []string, getenv func(string) string, onRe
 		return err
 	}
 	if cfg.Profile == config.ProfileHosted {
-		return fmt.Errorf("hosted api runtime requires Milestone 2-4 PostgreSQL, S3, and OIDC adapters")
+		_, _, db, err := openHostedDeps(ctx, cfg, getenv)
+		if err != nil {
+			return err
+		}
+		_ = db.Close()
+		return fmt.Errorf("hosted OIDC session authentication is implemented in Milestone 4")
 	}
 	connections, _, err := cfg.ResolveProviders()
 	if err != nil {
@@ -352,19 +360,30 @@ func runWorker(ctx context.Context, args []string, getenv func(string) string, o
 	if err := cfg.Validate(config.RoleWorker); err != nil {
 		return err
 	}
-	if cfg.Profile == config.ProfileHosted {
-		return fmt.Errorf("hosted worker runtime requires Milestone 2-4 PostgreSQL, S3, and grant-store adapters")
-	}
 	connections, tokens, err := cfg.ResolveProviders()
 	if err != nil {
 		return err
+	}
+	transport := buildTransport(connections, tokens)
+	if cfg.Profile == config.ProfileHosted {
+		repo, _, db, err := openHostedDeps(ctx, cfg, getenv)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		stopWorkers := newRunner(repo, transport, cfg.Worker).Start(ctx)
+		if onReady != nil {
+			onReady(cfg.Worker.ID)
+		}
+		<-ctx.Done()
+		stopWorkers()
+		return nil
 	}
 	store, err := workbench.OpenStore(cfg.Database.LocalStateDir)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
-	transport := buildTransport(connections, tokens)
 	stopWorkers := newRunner(store, transport, cfg.Worker).Start(ctx)
 	if onReady != nil {
 		onReady(cfg.Worker.ID)
@@ -412,7 +431,7 @@ func serveReferenceProvider(ctx context.Context, cfg config.Config, onReady func
 	return serving(ctx, cfg.Listen, workbench.OriginPolicy{}, providerHandler(backend, token), onReady)
 }
 
-func runMigrate(args []string, getenv func(string) string) error {
+func runMigrate(ctx context.Context, args []string, getenv func(string) string) error {
 	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
 	cfg, err := config.Load("", getenv)
 	if err != nil {
@@ -433,7 +452,17 @@ func runMigrate(args []string, getenv func(string) string) error {
 		return err
 	}
 	if cfg.Profile == config.ProfileHosted {
-		return fmt.Errorf("hosted migration requires Milestone 2 PostgreSQL schema migrations")
+		db, err := openPostgresDB(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		applied, err := postgres.Migrate(ctx, db)
+		if err != nil {
+			return err
+		}
+		log.Printf("applied %d schema migration(s): %v", len(applied), applied)
+		return nil
 	}
 	store, err := workbench.OpenStore(cfg.Database.LocalStateDir)
 	if err != nil {

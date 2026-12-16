@@ -22,10 +22,14 @@ import (
 )
 
 func providerHandler(backend reference.Provider, token string) http.Handler {
-	return remote.Handler(backend, func(r *http.Request, _ model.Caller) bool {
+	authFn := func(r *http.Request, _ model.Caller) bool {
 		actual, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		return ok && subtle.ConstantTimeCompare([]byte(actual), []byte(token)) == 1
-	})
+	}
+	mux := http.NewServeMux()
+	mux.Handle("POST /v1/import-artifact", reference.ImportHandler(backend, authFn))
+	mux.Handle("/", remote.Handler(backend, authFn))
+	return mux
 }
 
 func listenAddress(address string, allowNonLoopback bool) (net.Listener, error) {

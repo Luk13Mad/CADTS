@@ -89,7 +89,13 @@ def main():
         assert replacement != original
         predict(twin, replacement, 1)
         assert predict(twin, original, 0) == saved["result"]
-        print("Reopened the workspace, ran a second scenario, retrained, and reproduced the original prediction.")
+        page1 = call(project + "?jobsLimit=1")
+        assert len(page1["Jobs"]) == 1 and page1["TotalJobs"] >= 2 and page1.get("NextJobsCursor"), page1
+        page2 = call(project + f"?jobsLimit=1&jobsCursor={page1['NextJobsCursor']}")
+        assert len(page2["Jobs"]) == 1 and page2["Jobs"][0]["ID"] != page1["Jobs"][0]["ID"], page2
+        members = call(project + "/members")
+        assert any(m["Role"] == "owner" for m in members), members
+        print("Reopened the workspace, ran a second scenario, retrained, verified pagination & members, and reproduced the original prediction.")
 
 
 if __name__ == "__main__":

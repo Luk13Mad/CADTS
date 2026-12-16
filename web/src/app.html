@@ -8,6 +8,15 @@
           <option [value]="project.ID">{{ project.Name }}</option>
         }
       </select>
+      @if (!creatingProject()) {
+        <button class="topbar-btn" (click)="creatingProject.set(true)" [disabled]="busy()">+ New project</button>
+      } @else {
+        <span class="project-create-inline">
+          <input aria-label="New project name" placeholder="Project name" [(ngModel)]="newProjectName">
+          <button class="primary" (click)="createProject()" [disabled]="busy() || !newProjectName.trim()">Create</button>
+          <button class="topbar-btn" (click)="creatingProject.set(false)" [disabled]="busy()">Cancel</button>
+        </span>
+      }
       <span class="user">{{ session.User }}</span>
     }
   </div>
@@ -63,7 +72,7 @@
     <nav class="tabs" aria-label="Twin workflow">
       @for (tab of visibleTabs(); track tab) {
         <button [class.current]="currentTab() === tab" [attr.aria-current]="currentTab() === tab ? 'page' : null"
-          (click)="currentTab.set(tab)">{{ tab }}
+          (click)="selectTab(tab)">{{ tab }}
           @if (tab === 'Jobs' && activeJobs()) { <span class="count">{{ activeJobs() }}</span> }
         </button>
       }
@@ -196,12 +205,17 @@
         @case ('Prediction') {
           <article class="card">
             <label for="version">Trained version</label>
-            <select id="version" [ngModel]="versionID()" (ngModelChange)="setVersion($event)">
-              <option value="">Select a version</option>
-              @for (item of versions(); track item.ID) {
-                <option [value]="item.ID">Revision {{ item.Revision }} · {{ item.Replicates }} replicates · {{ item.ID.slice(0, 8) }}</option>
+            <div class="dataset-select-row">
+              <select id="version" [ngModel]="versionID()" (ngModelChange)="setVersion($event)">
+                <option value="">Select a version</option>
+                @for (item of versions(); track item.ID) {
+                  <option [value]="item.ID">Revision {{ item.Revision }} · {{ item.Replicates }} replicates · {{ item.ID.slice(0, 8) }}</option>
+                }
+              </select>
+              @if (work()?.NextVersionsCursor) {
+                <button (click)="loadMoreVersions()" [disabled]="busy()">Load more versions</button>
               }
-            </select>
+            </div>
             @if (version(); as selected) {
               @if (selected.MeasuredInputs) {
                 <p class="banner caution">Training used {{ selected.MeasuredInputs }} same-batch measurement substitutions across forwarded ports. Interval calibration can vary for these fits.</p>
@@ -250,10 +264,15 @@
           <article class="card">
             <div class="card-heading">
               <h3>Project jobs</h3>
-              <span class="btn-with-tip">
-                <button (click)="manualRefresh()" [disabled]="busy()">Refresh</button>
-                <span class="tip tip-right" tabindex="0" role="note" data-tip="Reload project jobs, published versions, and progress from the server." aria-label="Reload project jobs and versions.">?</span>
-              </span>
+              <div class="buttons">
+                @if (work()?.TotalJobs; as totalJobs) {
+                  <span class="muted">Showing {{ (work()?.Jobs ?? []).length }} of {{ totalJobs }}</span>
+                }
+                <span class="btn-with-tip">
+                  <button (click)="manualRefresh()" [disabled]="busy()">Refresh</button>
+                  <span class="tip tip-right" tabindex="0" role="note" data-tip="Reload project jobs, published versions, and progress from the server." aria-label="Reload project jobs and versions.">?</span>
+                </span>
+              </div>
             </div>
             @for (item of work()?.Jobs ?? []; track item.ID) {
               <button class="job-row" [class.selected]="job()?.ID === item.ID" (click)="inspectJob(item.ID)">
@@ -261,6 +280,53 @@
                 <span class="job-state" [attr.data-status]="item.Status">{{ item.Status.replaceAll('_', ' ') }}</span>
               </button>
             } @empty { <p class="muted">No jobs yet.</p> }
+            @if (work()?.NextJobsCursor) {
+              <div class="pagination-row">
+                <button (click)="loadMoreJobs()" [disabled]="busy()">Load more jobs</button>
+              </div>
+            }
+          </article>
+        }
+        @case ('Members') {
+          <article class="card">
+            <h3>Add or update member</h3>
+            <div class="fields">
+              <label>User ID<input [(ngModel)]="memberUserID" placeholder="user-id"></label>
+              <label>Role
+                <select [(ngModel)]="memberRole">
+                  <option value="owner">Owner</option>
+                  <option value="creator">Creator</option>
+                  <option value="consumer">Consumer</option>
+                </select>
+              </label>
+              <button class="primary" (click)="setMemberRole(memberUserID, memberRole)" [disabled]="busy() || !memberUserID.trim()">Save member</button>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-heading">
+              <h3>Project members</h3>
+              <button (click)="act(() => loadMembers())" [disabled]="busy()">Refresh members</button>
+            </div>
+            <div class="table-wrap"><table>
+              <thead><tr><th>User</th><th>Role</th><th>Actions</th></tr></thead>
+              <tbody>
+              @for (member of members(); track member.UserID) {
+                <tr>
+                  <td>{{ member.UserID }}</td>
+                  <td>
+                    <select [ngModel]="member.Role" (ngModelChange)="setMemberRole(member.UserID, $event)" [disabled]="busy()" [attr.aria-label]="'Role for ' + member.UserID">
+                      <option value="owner">Owner</option>
+                      <option value="creator">Creator</option>
+                      <option value="consumer">Consumer</option>
+                    </select>
+                  </td>
+                  <td>
+                    <button class="danger" (click)="setMemberRole(member.UserID, '')" [disabled]="busy()">Remove</button>
+                  </td>
+                </tr>
+              } @empty { <tr><td colspan="3" class="muted">No members loaded.</td></tr> }
+              </tbody>
+            </table></div>
           </article>
         }
       }

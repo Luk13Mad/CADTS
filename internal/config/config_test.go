@@ -133,7 +133,7 @@ func TestHostedValidationAcrossRoles(t *testing.T) {
 	}
 
 	cfg := validHosted()
-	for _, role := range []Role{RoleAPI, RoleWorker, RoleMigrate} {
+	for _, role := range []Role{RoleAPI, RoleWorker, RoleMigrate, RoleImport} {
 		if err := cfg.Validate(role); err != nil {
 			t.Fatalf("valid hosted %s failed validation: %v", role, err)
 		}

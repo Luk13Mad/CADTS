@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -71,6 +73,28 @@ func (m *memoryRepository) ListProjects(ctx context.Context, userID string) ([]S
 	return projects, nil
 }
 
+func (m *memoryRepository) CreateProject(ctx context.Context, userID, name string) (SessionProject, error) {
+	if err := ctx.Err(); err != nil {
+		return SessionProject{}, err
+	}
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return SessionProject{}, invalidErr("project name is required")
+	}
+	if strings.TrimSpace(userID) == "" {
+		return SessionProject{}, application.ErrForbidden
+	}
+	project := Project{
+		ID:      rand.Text(),
+		Name:    trimmed,
+		Members: map[string]application.Role{userID: application.RoleOwner},
+	}
+	m.mu.Lock()
+	m.data.Projects[project.ID] = project
+	m.mu.Unlock()
+	return SessionProject{ID: project.ID, Name: project.Name, Role: application.RoleOwner}, nil
+}
+
 func (m *memoryRepository) Membership(ctx context.Context, projectID, userID string) (application.Membership, error) {
 	if err := ctx.Err(); err != nil {
 		return application.Membership{}, err
@@ -80,8 +104,42 @@ func (m *memoryRepository) Membership(ctx context.Context, projectID, userID str
 	return membershipOf(m.data, projectID, userID), nil
 }
 
-func (m *memoryRepository) ProjectView(ctx context.Context, projectID, userID string) (ProjectView, error) {
+func (m *memoryRepository) ListMembers(ctx context.Context, projectID, actorUserID string) ([]ProjectMember, error) {
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := application.Authorize(membershipOf(m.data, projectID, actorUserID), projectID, actorUserID, application.ActionManageMembers); err != nil {
+		return nil, err
+	}
+	project := m.data.Projects[projectID]
+	members := make([]ProjectMember, 0, len(project.Members))
+	for uid, role := range project.Members {
+		members = append(members, ProjectMember{UserID: uid, Role: role})
+	}
+	slices.SortFunc(members, func(a, b ProjectMember) int { return cmp.Compare(a.UserID, b.UserID) })
+	return members, nil
+}
+
+func (m *memoryRepository) ProjectView(ctx context.Context, projectID, userID string, query ProjectQuery) (ProjectView, error) {
+	if err := ctx.Err(); err != nil {
+		return ProjectView{}, err
+	}
+	jobsLimit, err := NormalizePageLimit(query.JobsLimit)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	versionsLimit, err := NormalizePageLimit(query.VersionsLimit)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	jobsCursor, err := DecodeCursor(query.JobsCursor)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	versionsCursor, err := DecodeCursor(query.VersionsCursor)
+	if err != nil {
 		return ProjectView{}, err
 	}
 	m.mu.Lock()
@@ -128,44 +186,28 @@ func (m *memoryRepository) ProjectView(ctx context.Context, projectID, userID st
 			}
 		}
 	}
+	var allJobs []JobView
 	for _, j := range m.data.Jobs {
 		if application.CanViewJob(membership, j.ProjectID, j.UserID, application.Action(j.Kind)) {
-			view.Jobs = append(view.Jobs, publicJob(j, false))
+			allJobs = append(allJobs, publicJob(j, false))
 		}
 	}
 	m.mu.Unlock()
 
-	for _, v := range rawVersions {
-		if v.Manifest.Version == "" && v.ManifestRef != nil {
-			raw, err := m.payloads.Get(ctx, *v.ManifestRef)
-			if err != nil {
-				return ProjectView{}, err
-			}
-			if err := json.Unmarshal(raw, &v.Manifest); err != nil {
-				return ProjectView{}, err
-			}
+	view.TotalVersions = len(rawVersions)
+	pageVersions, nextVersionsCursor := paginateSortedVersions(rawVersions, jobSeq, versionsLimit, versionsCursor)
+	view.NextVersionsCursor = nextVersionsCursor
+	for _, v := range pageVersions {
+		hydrated, err := m.hydrateVersion(ctx, v)
+		if err != nil {
+			return ProjectView{}, err
 		}
-		vv := VersionView{ID: v.ID, TwinID: v.TwinID, Replicates: v.Manifest.ReplicateCount, Revision: v.Revision, Plan: v.Manifest.Plan}
-		for _, edge := range v.Manifest.Alignment {
-			vv.MeasuredInputs += len(edge.Measured)
-		}
-		for _, step := range v.Manifest.Plan.Steps {
-			if step.Stage != nil {
-				for _, b := range step.Stage.Models {
-					for _, o := range b.Results {
-						vv.Targets = append(vv.Targets, o.Port)
-					}
-				}
-			}
-		}
-		view.Versions = append(view.Versions, vv)
+		view.Versions = append(view.Versions, BuildVersionView(hydrated))
 	}
+	view.TotalJobs = len(allJobs)
+	view.Jobs, view.NextJobsCursor = paginateSortedJobs(allJobs, jobSeq, jobsLimit, jobsCursor)
 	slices.SortFunc(view.Twins, func(a, b Twin) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) })
 	slices.SortFunc(view.Datasets, func(a, b DatasetSummary) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) })
-	slices.SortFunc(view.Versions, func(a, b VersionView) int {
-		return cmp.Or(cmp.Compare(jobSeq[b.ID], jobSeq[a.ID]), cmp.Compare(b.Revision, a.Revision), cmp.Compare(a.ID, b.ID))
-	})
-	slices.SortFunc(view.Jobs, func(a, b JobView) int { return cmp.Or(cmp.Compare(jobSeq[b.ID], jobSeq[a.ID]), cmp.Compare(a.ID, b.ID)) })
 	return view, nil
 }
 
@@ -216,7 +258,7 @@ func (m *memoryRepository) DeleteTwin(ctx context.Context, projectID, userID, tw
 		return ErrNotFound
 	}
 	for _, j := range m.data.Jobs {
-		if j.ProjectID == projectID && j.TwinID == twinID && (j.Status == queued || j.Status == running) {
+		if j.ProjectID == projectID && j.TwinID == twinID && (j.Status == queued || j.Status == running || j.Status == waiting) {
 			m.mu.Unlock()
 			return conflictErr("cancel active jobs for this twin before deleting")
 		}
@@ -778,6 +820,60 @@ func (m *memoryRepository) CompleteJob(ctx context.Context, job Job, outcome Job
 	return nil
 }
 
+func (m *memoryRepository) ProjectExists(ctx context.Context, projectID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.data.Projects[projectID]
+	return ok, nil
+}
+
+func (m *memoryRepository) UserExists(ctx context.Context, userID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(userID) != "", nil
+}
+
+func (m *memoryRepository) ImportRecordSet(ctx context.Context, bundle ImportedWorkspace) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	project, ok := m.data.Projects[bundle.Project.ID]
+	if !ok {
+		return ErrNotFound
+	}
+	if project.Members == nil {
+		project.Members = make(map[string]application.Role)
+	}
+	for uid, role := range bundle.Project.Members {
+		project.Members[uid] = role
+	}
+	m.data.Projects[bundle.Project.ID] = project
+	for _, tw := range bundle.Twins {
+		m.data.Twins[tw.ID] = tw
+	}
+	for _, ds := range bundle.Datasets {
+		m.data.Datasets[ds.ID] = ds
+	}
+	for _, job := range bundle.Jobs {
+		m.data.Jobs[job.ID] = job
+	}
+	for _, ver := range bundle.Versions {
+		v := ver
+		v.Manifest = execution.Manifest{}
+		m.data.Versions[v.ID] = v
+	}
+	if bundle.MaxSequence > m.data.Sequence {
+		m.data.Sequence = bundle.MaxSequence
+	}
+	return nil
+}
+
 func TestPayloadStoreContract(t *testing.T) {
 	backends := []struct {
 		name string
@@ -788,200 +884,237 @@ func TestPayloadStoreContract(t *testing.T) {
 	}
 	for _, b := range backends {
 		t.Run(b.name, func(t *testing.T) {
-			ps := b.open(t)
-			dataA := []byte(`{"x":[1,2,3]}`)
-			ref, err := ps.Put(t.Context(), "proj", "dataset", "ds-1", dataA)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := ps.Get(t.Context(), ref)
-			if err != nil || string(got) != string(dataA) {
-				t.Fatalf("Get mismatch: %q, %v", got, err)
-			}
-			// Idempotent repeat put succeeds cleanly.
-			ref2, err := ps.Put(t.Context(), "proj", "dataset", "ds-1", dataA)
-			if err != nil || ref2 != ref {
-				t.Fatalf("idempotent Put mismatch: %+v vs %+v, %v", ref2, ref, err)
-			}
-			// Different content under same immutable key fails with ErrConflict.
-			if _, err := ps.Put(t.Context(), "proj", "dataset", "ds-1", []byte(`{"x":[9]}`)); !errors.Is(err, ErrConflict) {
-				t.Fatalf("expected ErrConflict, got %v", err)
-			}
-			// Tampered checksum or size rejected on Get.
-			badRef := ref
-			badRef.SHA256 = "0000"
-			if _, err := ps.Get(t.Context(), badRef); err == nil {
-				t.Fatal("expected checksum mismatch error")
-			}
-			// Delete removes blob and subsequent Get returns ErrNotFound.
-			if err := ps.Delete(t.Context(), ref); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := ps.Get(t.Context(), ref); !errors.Is(err, ErrNotFound) {
-				t.Fatalf("expected ErrNotFound after Delete, got %v", err)
-			}
+			VerifyPayloadStoreContract(t, b.open(t))
 		})
 	}
 }
 
-func TestRepositoryContract(t *testing.T) {
-	type repoPair struct {
-		api    APIRepository
-		worker WorkerRepository
-		close  func()
+func TestPayloadCleanupRetention(t *testing.T) {
+	ctx := t.Context()
+	mem := NewMemoryPayloadStore()
+	keepRef, err := mem.Put(ctx, "proj", "dataset", "keep", []byte(`{"a":1}`))
+	if err != nil {
+		t.Fatal(err)
 	}
-	backends := []struct {
-		name string
-		open func(t *testing.T) repoPair
-	}{
-		{"local_store", func(t *testing.T) repoPair {
-			s := openTestStore(t, t.TempDir())
-			if err := s.Bootstrap("proj", "owner1"); err != nil {
-				t.Fatal(err)
-			}
-			return repoPair{api: s, worker: s, close: func() { _ = s.Close() }}
-		}},
-		{"memory_repo", func(t *testing.T) repoPair {
-			m := newMemoryRepository()
-			m.Bootstrap("proj", "owner1")
-			return repoPair{api: m, worker: m, close: func() {}}
-		}},
+	recentRef, err := mem.Put(ctx, "proj", "dataset", "recent", []byte(`{"a":2}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRef, err := mem.Put(ctx, "proj", "dataset", "stale", []byte(`{"a":3}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	mem.SetModTimeForTest(oldRef.Key, now.Add(-2*time.Hour))
+	mem.SetModTimeForTest(recentRef.Key, now.Add(-10*time.Minute))
+
+	deleted, err := CleanupUnreferencedPayloads(ctx, mem, "proj/", map[string]bool{keepRef.Key: true}, time.Hour, now)
+	if err != nil || deleted != 1 {
+		t.Fatalf("expected 1 deleted object, got %d, err=%v", deleted, err)
+	}
+	if _, err := mem.Get(ctx, keepRef); err != nil {
+		t.Fatalf("referenced object should remain: %v", err)
+	}
+	if _, err := mem.Get(ctx, recentRef); err != nil {
+		t.Fatalf("in-window object should remain: %v", err)
+	}
+	if _, err := mem.Get(ctx, oldRef); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expired unreferenced object should be deleted, got %v", err)
 	}
 
+	// Verify LocalPayloadStore cleanup too.
+	local := NewLocalPayloadStore(t.TempDir())
+	localOld, err := local.Put(ctx, "proj", "result", "orphan", []byte(`{"ok":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted, err = CleanupUnreferencedPayloads(ctx, local, "proj/", map[string]bool{}, 0, time.Now().UTC().Add(time.Second))
+	if err != nil || deleted != 1 {
+		t.Fatalf("expected 1 deleted local object, got %d, err=%v", deleted, err)
+	}
+	if _, err := local.Get(ctx, localOld); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected local orphan deletion, got %v", err)
+	}
+}
+
+func TestRepositoryContract(t *testing.T) {
+	t.Run("local_store", func(t *testing.T) {
+		VerifyRepositoryContract(t, func(t testing.TB) (APIRepository, WorkerRepository, func(projectID, userID string)) {
+			s, err := OpenStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = s.Close() })
+			return s, s, func(projectID, userID string) {
+				if err := s.Bootstrap(projectID, userID); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	})
+	t.Run("memory_repo", func(t *testing.T) {
+		VerifyRepositoryContract(t, func(t testing.TB) (APIRepository, WorkerRepository, func(projectID, userID string)) {
+			m := newMemoryRepository()
+			return m, m, m.Bootstrap
+		})
+	})
+}
+
+func TestAPIHostedFlowsAndPagination(t *testing.T) {
+	mem := newMemoryRepository()
+	makeAPI := func() http.Handler {
+		return API{
+			Repo:        mem,
+			Catalog:     reference.Catalog(),
+			Connections: map[string]bool{"reference": true},
+			Engine:      stubEngine{},
+			Identify: func(r *http.Request) (string, error) {
+				u := r.Header.Get("X-User")
+				if u == "" {
+					return "", errors.New("missing user")
+				}
+				return u, nil
+			},
+		}.Handler()
+	}
+	apiA := makeAPI()
+	apiB := makeAPI()
+	call := func(h http.Handler, user, method, path, body string) *httptest.ResponseRecorder {
+		var rbody *strings.Reader
+		if body != "" {
+			rbody = strings.NewReader(body)
+		} else {
+			rbody = strings.NewReader("")
+		}
+		req := httptest.NewRequest(method, path, rbody)
+		req.Header.Set("X-User", user)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Create project via POST /api/v1/projects.
+	res := call(apiA, "owner1", "POST", "/api/v1/projects", `{"Name":"Hosted Project"}`)
+	if res.Code != http.StatusCreated {
+		t.Fatalf("create project failed: %d %s", res.Code, res.Body)
+	}
+	var createdProj SessionProject
+	if err := json.Unmarshal(res.Body.Bytes(), &createdProj); err != nil {
+		t.Fatal(err)
+	}
+	projPrefix := "/api/v1/projects/" + createdProj.ID
+
+	// Add creator + two consumers via PUT /members and verify GET /members RBAC.
+	if got := call(apiA, "owner1", "PUT", projPrefix+"/members/creator1", `{"Role":"creator"}`); got.Code != http.StatusNoContent {
+		t.Fatalf("set creator member failed: %d %s", got.Code, got.Body)
+	}
+	if got := call(apiA, "owner1", "PUT", projPrefix+"/members/consumer1", `{"Role":"consumer"}`); got.Code != http.StatusNoContent {
+		t.Fatalf("set consumer1 failed: %d %s", got.Code, got.Body)
+	}
+	if got := call(apiA, "owner1", "PUT", projPrefix+"/members/consumer2", `{"Role":"consumer"}`); got.Code != http.StatusNoContent {
+		t.Fatalf("set consumer2 failed: %d %s", got.Code, got.Body)
+	}
+	if got := call(apiB, "creator1", "GET", projPrefix+"/members", ""); got.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for creator listing members, got %d", got.Code)
+	}
+	membersRes := call(apiB, "owner1", "GET", projPrefix+"/members", "")
+	if membersRes.Code != http.StatusOK {
+		t.Fatalf("owner list members failed: %d %s", membersRes.Code, membersRes.Body)
+	}
+	var members []ProjectMember
+	if err := json.Unmarshal(membersRes.Body.Bytes(), &members); err != nil || len(members) != 4 {
+		t.Fatalf("unexpected members: %+v, err=%v", members, err)
+	}
+
+	// Two independent API instances share revision state and reject stale edits with 409.
 	spec := process.DAGSpec{
 		Version: "v1",
 		Stages: []process.DAGStage{{ID: "stage", Inputs: []string{"x"}, Outputs: []string{"y"},
 			Models: []process.StageModel{{ID: "fit", ModelRef: "linear/v1", Inputs: map[string]string{"x": "x"}, Outputs: map[string]string{"y": "y"}}}}},
 		ExternalInputs: map[string][]process.PortRef{"x": {{Stage: "stage", Port: "x"}}},
 	}
-	plan, err := process.Compile(spec, reference.Catalog())
+	twinBody, _ := json.Marshal(map[string]any{"Name": "Shared", "Spec": spec, "Revision": 0})
+	saveRes := call(apiA, "creator1", "POST", projPrefix+"/twins", string(twinBody))
+	if saveRes.Code != http.StatusOK {
+		t.Fatalf("saveTwin via apiA failed: %d %s", saveRes.Code, saveRes.Body)
+	}
+	var twin Twin
+	_ = json.Unmarshal(saveRes.Body.Bytes(), &twin)
+	// Update via apiB to revision 2.
+	updB, _ := json.Marshal(map[string]any{"Name": "Shared v2", "Spec": spec, "Revision": 1})
+	if got := call(apiB, "owner1", "PUT", projPrefix+"/twins/"+twin.ID, string(updB)); got.Code != http.StatusOK {
+		t.Fatalf("saveTwin via apiB failed: %d %s", got.Code, got.Body)
+	}
+	// Stale revision 1 update via apiA returns 409 Conflict.
+	updA, _ := json.Marshal(map[string]any{"Name": "Stale v2", "Spec": spec, "Revision": 1})
+	if got := call(apiA, "creator1", "PUT", projPrefix+"/twins/"+twin.ID, string(updA)); got.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict on stale revision, got %d %s", got.Code, got.Body)
+	}
+
+	// Create dataset, submit 3 jobs, test consumer isolation and bounded pagination.
+	ds := Dataset{Name: "obs", Tables: data.Dataset{"t": {IDs: []string{"a", "b"}, Columns: []data.Column{{Name: "x", Values: []float64{1, 2}}, {Name: "y", Values: []float64{2, 4}}}}}}
+	dsRaw, _ := json.Marshal(ds)
+	dsRes := call(apiA, "creator1", "POST", projPrefix+"/datasets", string(dsRaw))
+	if dsRes.Code != http.StatusCreated {
+		t.Fatalf("saveDataset failed: %d %s", dsRes.Code, dsRes.Body)
+	}
+	var savedDS Dataset
+	_ = json.Unmarshal(dsRes.Body.Bytes(), &savedDS)
+
+	plan, _ := process.Compile(spec, reference.Catalog())
+	trainInput := TrainInput{
+		DatasetID:      savedDS.ID,
+		ExternalInputs: map[string]data.ColumnRef{"x": {Table: "t", Column: "x"}},
+		Mappings: []Mapping{{
+			Binding: model.Binding{Stage: "stage", Model: "fit"}, BatchIDs: []string{"a", "b"},
+			Responses: map[string]data.ColumnRef{"y": {Table: "t", Column: "y"}}, Connection: "reference",
+		}},
+		Replicates: 0, RootSeed: 1,
+	}
+	for range 3 {
+		jv, err := mem.CreateTrainJob(t.Context(), createdProj.ID, "creator1", twin.ID, plan, trainInput)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if jv.ID == "" {
+			t.Fatal("missing job id")
+		}
+	}
+	// Invalid pagination queries return 400.
+	if got := call(apiB, "owner1", "GET", projPrefix+"?jobsLimit=-1", ""); got.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on negative jobsLimit, got %d", got.Code)
+	}
+	if got := call(apiB, "owner1", "GET", projPrefix+"?jobsCursor=not-valid", ""); got.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid cursor, got %d", got.Code)
+	}
+	p1 := call(apiB, "owner1", "GET", projPrefix+"?jobsLimit=2", "")
+	if p1.Code != http.StatusOK {
+		t.Fatalf("page1 failed: %d %s", p1.Code, p1.Body)
+	}
+	var view1 ProjectView
+	_ = json.Unmarshal(p1.Body.Bytes(), &view1)
+	if view1.TotalJobs != 3 || len(view1.Jobs) != 2 || view1.NextJobsCursor == "" {
+		t.Fatalf("unexpected paginated view1: %+v", view1)
+	}
+	p2 := call(apiB, "owner1", "GET", projPrefix+"?jobsLimit=2&jobsCursor="+view1.NextJobsCursor, "")
+	var view2 ProjectView
+	_ = json.Unmarshal(p2.Body.Bytes(), &view2)
+	if len(view2.Jobs) != 1 || view2.NextJobsCursor != "" {
+		t.Fatalf("unexpected paginated view2: %+v", view2)
+	}
+	// Simulated interruption after PayloadStore.Put leaves no exposed dataset and gets cleaned after retention window.
+	orphan, err := mem.payloads.Put(t.Context(), createdProj.ID, "dataset", "uncommitted-ds", []byte(`{"orphan":true}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	for _, b := range backends {
-		t.Run(b.name, func(t *testing.T) {
-			pair := b.open(t)
-			defer pair.close()
-			ctx := t.Context()
-
-			// Membership setup & ListProjects.
-			if err := pair.api.SetMember(ctx, "proj", "owner1", "creator1", application.RoleCreator); err != nil {
-				t.Fatal(err)
-			}
-			if err := pair.api.SetMember(ctx, "proj", "owner1", "consumer1", application.RoleConsumer); err != nil {
-				t.Fatal(err)
-			}
-			if err := pair.api.SetMember(ctx, "proj", "owner1", "owner1", application.RoleConsumer); err == nil {
-				t.Fatal("expected error demoting sole owner")
-			}
-			projs, err := pair.api.ListProjects(ctx, "creator1")
-			if err != nil || len(projs) != 1 || projs[0].Role != application.RoleCreator {
-				t.Fatalf("unexpected ListProjects: %+v, %v", projs, err)
-			}
-
-			// SaveTwin + stale revision conflict + Consumer forbidden.
-			if _, err := pair.api.SaveTwin(ctx, "proj", "consumer1", "", "nope", spec, 0); !errors.Is(err, application.ErrForbidden) {
-				t.Fatalf("expected forbidden for consumer SaveTwin, got %v", err)
-			}
-			twin, err := pair.api.SaveTwin(ctx, "proj", "creator1", "", "Twin 1", spec, 0)
-			if err != nil || twin.Revision != 1 {
-				t.Fatalf("SaveTwin failed: %+v, %v", twin, err)
-			}
-			if _, err := pair.api.SaveTwin(ctx, "proj", "creator1", twin.ID, "Twin 1b", spec, 0); !errors.Is(err, ErrConflict) {
-				t.Fatalf("expected ErrConflict on stale revision, got %v", err)
-			}
-
-			// SaveDataset + GetDataset hydration + CreateTrainJob + Claim/Lease/Checkpoint/Complete.
-			ds, err := pair.api.SaveDataset(ctx, "proj", "creator1", Dataset{
-				Name: "obs",
-				Tables: data.Dataset{
-					"t": {IDs: []string{"a", "b", "c"}, Columns: []data.Column{{Name: "x", Values: []float64{1, 2, 3}}, {Name: "y", Values: []float64{2, 4, 6}}}},
-				},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			loadedDS, err := pair.api.GetDataset(ctx, "proj", "creator1", ds.ID)
-			if err != nil || len(loadedDS.Tables["t"].IDs) != 3 {
-				t.Fatalf("GetDataset hydration failed: %+v, %v", loadedDS, err)
-			}
-
-			trainInput := TrainInput{
-				DatasetID:      ds.ID,
-				ExternalInputs: map[string]data.ColumnRef{"x": {Table: "t", Column: "x"}},
-				Mappings: []Mapping{{
-					Binding: model.Binding{Stage: "stage", Model: "fit"}, BatchIDs: []string{"a", "b", "c"},
-					Responses: map[string]data.ColumnRef{"y": {Table: "t", Column: "y"}}, Connection: "reference",
-				}},
-				RootSeed: 1, Replicates: 2,
-			}
-			jv, err := pair.api.CreateTrainJob(ctx, "proj", "creator1", twin.ID, plan, trainInput)
-			if err != nil || jv.Status != StatusQueued {
-				t.Fatalf("CreateTrainJob failed: %+v, %v", jv, err)
-			}
-
-			claimed, err := pair.worker.ClaimJob(ctx, "worker-a", time.Minute)
-			if err != nil || claimed.ID != jv.ID || claimed.Attempt != 1 || claimed.WorkerID != "worker-a" {
-				t.Fatalf("ClaimJob unexpected: %+v, %v", claimed, err)
-			}
-			// Stale worker renewal is fenced.
-			if err := pair.worker.RenewJob(ctx, claimed, "worker-b", time.Minute); !errors.Is(err, ErrStaleJob) {
-				t.Fatalf("expected ErrStaleJob for wrong worker, got %v", err)
-			}
-			if err := pair.worker.RenewJob(ctx, claimed, "worker-a", time.Minute); err != nil {
-				t.Fatal(err)
-			}
-			// Checkpoints round-trip.
-			h := model.FitHandle{ConnectionID: "reference", ID: "fit-1"}
-			if err := pair.worker.RecordFitCheckpoint(ctx, claimed, "req-1", h, "fit linear"); err != nil {
-				t.Fatal(err)
-			}
-			gotH, ok, err := pair.worker.GetFitCheckpoint(ctx, claimed, "req-1")
-			if err != nil || !ok || gotH != h {
-				t.Fatalf("checkpoint mismatch: got=%+v ok=%v err=%v", gotH, ok, err)
-			}
-
-			// Dataset cannot be deleted while active training job uses it.
-			if err := pair.api.DeleteDataset(ctx, "proj", "creator1", ds.ID); !errors.Is(err, ErrConflict) {
-				t.Fatalf("expected ErrConflict deleting dataset in active job, got %v", err)
-			}
-
-			// Complete training job atomically.
-			manifest := execution.Manifest{
-				Version: "v1", RunID: claimed.ID, DatasetID: ds.ID, Plan: plan, SeedVersion: "sha256/v1",
-				Cohorts:        []execution.BindingCohort{{Binding: model.Binding{Stage: "stage", Model: "fit"}, BatchIDs: []string{"a", "b", "c"}}},
-				Initial:        []execution.BindingFit{{Binding: model.Binding{Stage: "stage", Model: "fit"}, Handle: h}},
-				ReplicateCount: 0,
-			}
-			err = pair.worker.CompleteJob(ctx, claimed, JobOutcome{
-				Version: &Version{ID: claimed.ID, ProjectID: "proj", TwinID: twin.ID, Revision: twin.Revision, DatasetID: ds.ID, Manifest: manifest},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			// Stale second completion rejected.
-			if err := pair.worker.CompleteJob(ctx, claimed, JobOutcome{Err: errors.New("late")}); !errors.Is(err, ErrStaleJob) {
-				t.Fatalf("expected ErrStaleJob on second CompleteJob, got %v", err)
-			}
-
-			// Consumer sees published version in ProjectView and can submit prediction.
-			pv, err := pair.api.ProjectView(ctx, "proj", "consumer1")
-			if err != nil || len(pv.Versions) != 1 || len(pv.Datasets) != 0 {
-				t.Fatalf("unexpected consumer ProjectView: %+v, %v", pv, err)
-			}
-			_, ver, err := pair.api.GetPredictionInputs(ctx, "proj", "consumer1", twin.ID, claimed.ID)
-			if err != nil || ver.ID != claimed.ID {
-				t.Fatalf("GetPredictionInputs failed: %+v, %v", ver, err)
-			}
-
-			// Clean up twin then dataset.
-			if err := pair.api.DeleteTwin(ctx, "proj", "creator1", twin.ID); err != nil {
-				t.Fatal(err)
-			}
-			if err := pair.api.DeleteDataset(ctx, "proj", "creator1", ds.ID); err != nil {
-				t.Fatal(err)
-			}
-		})
+	mem.payloads.(*MemoryPayloadStore).SetModTimeForTest(orphan.Key, time.Now().UTC().Add(-2*time.Hour))
+	pvCheck := call(apiA, "owner1", "GET", projPrefix, "")
+	if strings.Contains(pvCheck.Body.String(), "uncommitted-ds") {
+		t.Fatalf("uncommitted payload leaked into ProjectView")
 	}
+	deleted, err := CleanupUnreferencedPayloads(t.Context(), mem.payloads.(ListablePayloadStore), createdProj.ID+"/", map[string]bool{savedDS.TablesRef.Key: true}, time.Hour, time.Now().UTC())
+	if err != nil || deleted != 1 {
+		t.Fatalf("expected orphan cleanup to delete 1 blob, got %d err=%v", deleted, err)
+	}
+	_ = application.ActionPredict
 }

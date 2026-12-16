@@ -11,6 +11,7 @@ export interface Twin { ID: string; Name: string; Revision: number; Spec: Spec }
 export interface DatasetSummary { ID: string; ProjectID: string; Name: string; TableNames: string[] }
 export interface Dataset { ID: string; Name: string; Tables: Record<string, Batch> }
 export interface Project { ID: string; Name: string; Role: 'owner' | 'creator' | 'consumer' }
+export interface ProjectMember { UserID: string; Role: 'owner' | 'creator' | 'consumer' }
 export interface Session { User: string; Projects: Project[]; Connections: string[] }
 export interface Version { ID: string; TwinID: string; Revision: number; Targets: Port[]; Replicates: number; MeasuredInputs: number; Plan?: Plan }
 export interface Distribution {
@@ -30,7 +31,17 @@ export interface Job {
   ID: string; Kind: string; Status: string; Phase: string; Error: string; VersionID: string;
   Completed: number; Total: number; Result?: Prediction;
 }
-export interface Workspace { Project: Project; Twins: Twin[]; Datasets: DatasetSummary[]; Versions: Version[]; Jobs: Job[] }
+export interface Workspace {
+  Project: Project;
+  Twins: Twin[];
+  Datasets: DatasetSummary[];
+  Versions: Version[];
+  Jobs: Job[];
+  TotalJobs?: number;
+  NextJobsCursor?: string;
+  TotalVersions?: number;
+  NextVersionsCursor?: string;
+}
 export interface InputSource {
   externalInput?: string;
   transform?: string;

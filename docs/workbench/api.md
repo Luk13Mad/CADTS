@@ -10,7 +10,8 @@ All routes under `P = /api/v1/projects/{project}` pass through `withUser`, which
 | --- | --- | --- |
 | `GET /api/v1/session` | Authenticated user | Returns `User`, visible `Projects`, and sorted `Connections` |
 | `GET /api/v1/catalog` | Authenticated user | Returns the server's active `CatalogSnapshot` (`models` and `operations` descriptors with versions, ordered `arguments`, and `results`) |
-| `GET P` | `ActionPredict` | Returns `projectView` (newest-first `Versions`/`Jobs`, lightweight dataset summaries without numeric `Tables`); omits datasets and draft `Spec`/`Revision` for `Consumer`; filters `Jobs` via `CanViewJob` |
+| `POST /api/v1/projects` | Authenticated user | Creates a new project (`201`) and grants the caller `RoleOwner` |
+| `GET P` | `ActionPredict` | Returns bounded/paginated `ProjectView` (supports optional `jobsLimit`, `jobsCursor`, `versionsLimit`, `versionsCursor`; lightweight dataset summaries without numeric `Tables`; omits datasets and draft `Spec`/`Revision` for `Consumer`; filters `Jobs` via `CanViewJob`) |
 | `POST P/compile` | `CompileTwin` (`ActionTrain`) | Compiles authored DAG against catalog and returns `CompiledPlan` |
 | `POST P/twins`, `PUT P/twins/{twin}` | `ActionTrain` | Validates non-blank name and `DAGSpec`; `PUT` requires matching `Revision` (`409` on conflict) |
 | `DELETE P/twins/{twin}` | `ActionTrain` | Deletes a saved twin along with its versions, job history, and checkpoint files (`204`); returns `409` if any job for the twin is `queued` or `running` |
@@ -24,6 +25,7 @@ All routes under `P = /api/v1/projects/{project}` pass through `withUser`, which
 | `POST P/jobs/{job}/cancel` | `CanViewJob` | Marks `queued`, `running`, or `awaiting_authorization` job as `cancelled` (`409` if finished) and cleans up checkpoint file |
 | `POST P/jobs/{job}/reauthorize` | `CanViewJob` + initiator | Requeues `awaiting_authorization` job (`409` otherwise) |
 | `POST P/jobs/{job}/retry` | `CanViewJob` + initiator | Requeues `failed` job (`409` otherwise, or if a training job's dataset was deleted) |
+| `GET P/members` | `ActionManageMembers` (`RoleOwner`) | Lists current project members and roles sorted by user ID |
 | `PUT P/members/{member}` | `ValidateMembershipChange` (`RoleOwner`) | Updates or removes member role while preserving at least one `Owner` |
 
 ## Request & Authorization Flow

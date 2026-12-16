@@ -17,6 +17,7 @@ import (
 	"github.com/Luk13Mad/cadts/internal/model"
 	"github.com/Luk13Mad/cadts/internal/process"
 	"github.com/Luk13Mad/cadts/internal/reference"
+	"github.com/Luk13Mad/cadts/internal/workbench"
 )
 
 type testEngineStub struct{}
@@ -292,5 +293,77 @@ func TestHostedProfileRequiresValidConfig(t *testing.T) {
 	// Verify config package version constant matches expectation.
 	if config.Version != "v1" {
 		t.Fatalf("unexpected config version %q", config.Version)
+	}
+
+	// Verify hosted migrate fails cleanly without DB driver/DSN when misconfigured.
+	badMigrate := filepath.Join(dir, "bad-migrate.json")
+	if err := os.WriteFile(badMigrate, []byte(`{"version":"v1","profile":"hosted","database":{"driver":"sqlite","dsn":"x"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCommand(t.Context(), []string{"migrate", "-config", badMigrate}, func(string) string { return "" }, nil); err == nil || !strings.Contains(err.Error(), "unsupported database driver") {
+		t.Fatalf("expected unsupported database driver error on migrate, got %v", err)
+	}
+}
+
+func TestImportCommandDryRunAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "src")
+	dstDir := filepath.Join(dir, "dst")
+	if err := runCommand(t.Context(), []string{"migrate", "-data", srcDir}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCommand(t.Context(), []string{"migrate", "-data", dstDir}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a twin in srcDir and close cleanly.
+	srcStore, err := workbench.OpenStore(filepath.Join(srcDir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := process.DAGSpec{
+		Version: "v1",
+		Stages: []process.DAGStage{{ID: "s", Inputs: []string{"x"}, Outputs: []string{"y"},
+			Models: []process.StageModel{{ID: "m", ModelRef: "linear/v1", Inputs: map[string]string{"x": "x"}, Outputs: map[string]string{"y": "y"}}}}},
+		ExternalInputs: map[string][]process.PortRef{"x": {{Stage: "s", Port: "x"}}},
+	}
+	if _, err := srcStore.SaveTwin(t.Context(), "local", "local-owner", "", "Imported Twin", spec, 0); err != nil {
+		t.Fatal(err)
+	}
+	_ = srcStore.Close()
+
+	var out bytes.Buffer
+	err = runImport(t.Context(), []string{
+		"-data", dstDir,
+		"-source", srcDir,
+		"-target-project", "local",
+		"-dry-run",
+	}, nil, &out)
+	if err != nil {
+		t.Fatalf("dry-run should succeed without error: %v", err)
+	}
+	var report workbench.ImportReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Ready || report.Twins != 1 || len(report.Issues) == 0 {
+		t.Fatalf("expected dry-run to report missing user-map issue for twin=1, got %+v", report)
+	}
+
+	// Now pass explicit user mapping and execute real import into dstDir.
+	out.Reset()
+	if err := runImport(t.Context(), []string{
+		"-data", dstDir,
+		"-source", srcDir,
+		"-target-project", "local",
+		"-user-map", "local-owner=local-owner",
+	}, nil, &out); err != nil {
+		t.Fatalf("import execute failed: %v\noutput:\n%s", err, out.String())
+	}
+	report = workbench.ImportReport{}
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if !report.Ready || report.Twins != 1 {
+		t.Fatalf("unexpected import execute report: %+v", report)
 	}
 }

@@ -21,6 +21,7 @@ import (
 var (
 	_ APIRepository    = (*Store)(nil)
 	_ WorkerRepository = (*Store)(nil)
+	_ ImportRepository = (*Store)(nil)
 )
 
 func membershipOf(s state, project, user string) application.Membership {
@@ -125,6 +126,31 @@ func (s *Store) ListProjects(ctx context.Context, userID string) ([]SessionProje
 	return projects, nil
 }
 
+func (s *Store) CreateProject(ctx context.Context, userID, name string) (SessionProject, error) {
+	if err := ctx.Err(); err != nil {
+		return SessionProject{}, err
+	}
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return SessionProject{}, invalidErr("project name is required")
+	}
+	if strings.TrimSpace(userID) == "" {
+		return SessionProject{}, application.ErrForbidden
+	}
+	project := Project{
+		ID:      rand.Text(),
+		Name:    trimmed,
+		Members: map[string]application.Role{userID: application.RoleOwner},
+	}
+	if err := s.update(func(st *state) error {
+		st.Projects[project.ID] = project
+		return nil
+	}); err != nil {
+		return SessionProject{}, err
+	}
+	return SessionProject{ID: project.ID, Name: project.Name, Role: application.RoleOwner}, nil
+}
+
 func (s *Store) Membership(ctx context.Context, projectID, userID string) (application.Membership, error) {
 	if err := ctx.Err(); err != nil {
 		return application.Membership{}, err
@@ -134,14 +160,122 @@ func (s *Store) Membership(ctx context.Context, projectID, userID string) (appli
 	return m, nil
 }
 
-func (s *Store) ProjectView(ctx context.Context, projectID, userID string) (ProjectView, error) {
+func (s *Store) ListMembers(ctx context.Context, projectID, actorUserID string) ([]ProjectMember, error) {
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var members []ProjectMember
+	var err error
+	s.view(func(st state) {
+		if err = application.Authorize(membershipOf(st, projectID, actorUserID), projectID, actorUserID, application.ActionManageMembers); err != nil {
+			return
+		}
+		project := st.Projects[projectID]
+		members = make([]ProjectMember, 0, len(project.Members))
+		for uid, role := range project.Members {
+			members = append(members, ProjectMember{UserID: uid, Role: role})
+		}
+		slices.SortFunc(members, func(a, b ProjectMember) int { return cmp.Compare(a.UserID, b.UserID) })
+	})
+	return members, err
+}
+
+// BuildVersionView builds a public VersionView summary from a hydrated Version.
+func BuildVersionView(v Version) VersionView {
+	view := VersionView{
+		ID: v.ID, TwinID: v.TwinID,
+		Replicates: v.Manifest.ReplicateCount, Revision: v.Revision,
+		Plan: v.Manifest.Plan,
+	}
+	for _, edge := range v.Manifest.Alignment {
+		view.MeasuredInputs += len(edge.Measured)
+	}
+	for _, step := range v.Manifest.Plan.Steps {
+		if step.Stage != nil {
+			for _, binding := range step.Stage.Models {
+				for _, output := range binding.Results {
+					view.Targets = append(view.Targets, output.Port)
+				}
+			}
+		}
+	}
+	return view
+}
+
+func paginateSortedJobs(all []JobView, jobSeq map[string]uint64, limit int, cursor PageCursor) ([]JobView, string) {
+	slices.SortFunc(all, func(a, b JobView) int {
+		return cmp.Or(cmp.Compare(jobSeq[b.ID], jobSeq[a.ID]), cmp.Compare(a.ID, b.ID))
+	})
+	start := 0
+	if cursor.ID != "" {
+		start = len(all)
+		for i, item := range all {
+			seq := jobSeq[item.ID]
+			if seq < cursor.Sequence || (seq == cursor.Sequence && item.ID > cursor.ID) {
+				start = i
+				break
+			}
+		}
+	}
+	end := min(start+limit, len(all))
+	page := append([]JobView{}, all[start:end]...)
+	var next string
+	if end < len(all) && len(page) > 0 {
+		last := page[len(page)-1]
+		next = EncodeCursor(jobSeq[last.ID], 0, last.ID)
+	}
+	return page, next
+}
+
+func paginateSortedVersions(all []Version, jobSeq map[string]uint64, limit int, cursor PageCursor) ([]Version, string) {
+	slices.SortFunc(all, func(a, b Version) int {
+		return cmp.Or(cmp.Compare(jobSeq[b.ID], jobSeq[a.ID]), cmp.Compare(b.Revision, a.Revision), cmp.Compare(a.ID, b.ID))
+	})
+	start := 0
+	if cursor.ID != "" {
+		start = len(all)
+		for i, item := range all {
+			seq := jobSeq[item.ID]
+			if seq < cursor.Sequence || (seq == cursor.Sequence && item.Revision < cursor.Revision) || (seq == cursor.Sequence && item.Revision == cursor.Revision && item.ID > cursor.ID) {
+				start = i
+				break
+			}
+		}
+	}
+	end := min(start+limit, len(all))
+	page := append([]Version{}, all[start:end]...)
+	var next string
+	if end < len(all) && len(page) > 0 {
+		last := page[len(page)-1]
+		next = EncodeCursor(jobSeq[last.ID], last.Revision, last.ID)
+	}
+	return page, next
+}
+
+func (s *Store) ProjectView(ctx context.Context, projectID, userID string, query ProjectQuery) (ProjectView, error) {
+	if err := ctx.Err(); err != nil {
+		return ProjectView{}, err
+	}
+	jobsLimit, err := NormalizePageLimit(query.JobsLimit)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	versionsLimit, err := NormalizePageLimit(query.VersionsLimit)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	jobsCursor, err := DecodeCursor(query.JobsCursor)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	versionsCursor, err := DecodeCursor(query.VersionsCursor)
+	if err != nil {
 		return ProjectView{}, err
 	}
 	var result ProjectView
 	var rawVersions []Version
+	var allJobs []JobView
 	var jobSeq map[string]uint64
-	var err error
 	s.view(func(st state) {
 		membership := membershipOf(st, projectID, userID)
 		if err = application.Authorize(membership, projectID, userID, application.ActionPredict); err != nil {
@@ -184,48 +318,30 @@ func (s *Store) ProjectView(ctx context.Context, projectID, userID string) (Proj
 		}
 		for _, job := range st.Jobs {
 			if application.CanViewJob(membership, job.ProjectID, job.UserID, application.Action(job.Kind)) {
-				result.Jobs = append(result.Jobs, publicJob(job, false))
+				allJobs = append(allJobs, publicJob(job, false))
 			}
 		}
 	})
 	if err != nil {
 		return ProjectView{}, err
 	}
-	for _, version := range rawVersions {
+	result.TotalVersions = len(rawVersions)
+	pageVersions, nextVersionsCursor := paginateSortedVersions(rawVersions, jobSeq, versionsLimit, versionsCursor)
+	result.NextVersionsCursor = nextVersionsCursor
+	for _, version := range pageVersions {
 		hydrated, err := s.hydrateVersion(ctx, version)
 		if err != nil {
 			return ProjectView{}, err
 		}
-		view := VersionView{
-			ID: hydrated.ID, TwinID: hydrated.TwinID,
-			Replicates: hydrated.Manifest.ReplicateCount, Revision: hydrated.Revision,
-			Plan: hydrated.Manifest.Plan,
-		}
-		for _, edge := range hydrated.Manifest.Alignment {
-			view.MeasuredInputs += len(edge.Measured)
-		}
-		for _, step := range hydrated.Manifest.Plan.Steps {
-			if step.Stage != nil {
-				for _, binding := range step.Stage.Models {
-					for _, output := range binding.Results {
-						view.Targets = append(view.Targets, output.Port)
-					}
-				}
-			}
-		}
-		result.Versions = append(result.Versions, view)
+		result.Versions = append(result.Versions, BuildVersionView(hydrated))
 	}
+	result.TotalJobs = len(allJobs)
+	result.Jobs, result.NextJobsCursor = paginateSortedJobs(allJobs, jobSeq, jobsLimit, jobsCursor)
 	slices.SortFunc(result.Twins, func(a, b Twin) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
 	})
 	slices.SortFunc(result.Datasets, func(a, b DatasetSummary) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
-	})
-	slices.SortFunc(result.Versions, func(a, b VersionView) int {
-		return cmp.Or(cmp.Compare(jobSeq[b.ID], jobSeq[a.ID]), cmp.Compare(b.Revision, a.Revision), cmp.Compare(a.ID, b.ID))
-	})
-	slices.SortFunc(result.Jobs, func(a, b JobView) int {
-		return cmp.Or(cmp.Compare(jobSeq[b.ID], jobSeq[a.ID]), cmp.Compare(a.ID, b.ID))
 	})
 	return result, nil
 }
@@ -869,4 +985,57 @@ func (s *Store) CompleteJob(ctx context.Context, job Job, outcome JobOutcome) er
 		s.removeCheckpoints(job.ID)
 	}
 	return updateErr
+}
+
+func (s *Store) ProjectExists(ctx context.Context, projectID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	var exists bool
+	s.view(func(st state) { _, exists = st.Projects[projectID] })
+	return exists, nil
+}
+
+func (s *Store) UserExists(ctx context.Context, userID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(userID) != "", nil
+}
+
+func (s *Store) ImportRecordSet(ctx context.Context, bundle ImportedWorkspace) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.update(func(st *state) error {
+		project, ok := st.Projects[bundle.Project.ID]
+		if !ok {
+			return ErrNotFound
+		}
+		if project.Members == nil {
+			project.Members = make(map[string]application.Role)
+		}
+		for uid, role := range bundle.Project.Members {
+			project.Members[uid] = role
+		}
+		st.Projects[bundle.Project.ID] = project
+		for _, tw := range bundle.Twins {
+			st.Twins[tw.ID] = tw
+		}
+		for _, ds := range bundle.Datasets {
+			st.Datasets[ds.ID] = ds
+		}
+		for _, job := range bundle.Jobs {
+			st.Jobs[job.ID] = job
+		}
+		for _, ver := range bundle.Versions {
+			v := ver
+			v.Manifest = execution.Manifest{}
+			st.Versions[v.ID] = v
+		}
+		if bundle.MaxSequence > st.Sequence {
+			st.Sequence = bundle.MaxSequence
+		}
+		return nil
+	})
 }

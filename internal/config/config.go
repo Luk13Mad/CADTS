@@ -31,6 +31,7 @@ const (
 	RoleWorker            Role = "worker"
 	RoleReferenceProvider Role = "reference-provider"
 	RoleMigrate           Role = "migrate"
+	RoleImport            Role = "import"
 )
 
 type Config struct {
@@ -73,6 +74,7 @@ type StorageConfig struct {
 	Endpoint              string `json:"endpoint,omitempty"`
 	Region                string `json:"region,omitempty"`
 	Prefix                string `json:"prefix,omitempty"`
+	ForcePathStyle        bool   `json:"forcePathStyle,omitempty"`
 	CredentialsSecretFile string `json:"credentialsSecretFile,omitempty"`
 }
 
@@ -279,6 +281,13 @@ func applyEnv(cfg *Config, getenv func(string) string) error {
 	}
 	if v := strings.TrimSpace(getenv("CADTS_STORAGE_PREFIX")); v != "" {
 		cfg.Storage.Prefix = v
+	}
+	if v := strings.TrimSpace(getenv("CADTS_STORAGE_FORCE_PATH_STYLE")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("invalid CADTS_STORAGE_FORCE_PATH_STYLE %q: %w", v, err)
+		}
+		cfg.Storage.ForcePathStyle = b
 	}
 	if v := strings.TrimSpace(getenv("CADTS_STORAGE_CREDENTIALS_FILE")); v != "" {
 		cfg.Storage.CredentialsSecretFile = v
@@ -558,6 +567,19 @@ func (c Config) Validate(role Role) error {
 			}
 		} else if err := c.validateHostedDB(); err != nil {
 			return err
+		}
+	case RoleImport:
+		if c.Profile == ProfileLocal {
+			if strings.TrimSpace(c.Database.LocalStateDir) == "" {
+				return fmt.Errorf("import role in local profile requires database.localStateDir")
+			}
+		} else {
+			if err := c.validateHostedDB(); err != nil {
+				return err
+			}
+			if err := c.validateHostedStorage(); err != nil {
+				return err
+			}
 		}
 	case RoleReferenceProvider:
 		if strings.TrimSpace(c.Storage.LocalDir) == "" && strings.TrimSpace(c.Storage.Bucket) == "" {
