@@ -2,6 +2,8 @@ package workbench
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/Luk13Mad/cadts/internal/application"
 	"github.com/Luk13Mad/cadts/internal/execution"
@@ -307,6 +310,25 @@ func (a API) deleteDataset(w http.ResponseWriter, r *http.Request, user string) 
 	return nil
 }
 
+func submissionOptions(r *http.Request, digestPayload any) (SubmissionOptions, error) {
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if key == "" {
+		return SubmissionOptions{}, nil
+	}
+	if len(key) > 256 {
+		return SubmissionOptions{}, invalid("Idempotency-Key exceeds 256 characters")
+	}
+	encoded, err := json.Marshal(digestPayload)
+	if err != nil {
+		return SubmissionOptions{}, err
+	}
+	sum := sha256.Sum256(encoded)
+	return SubmissionOptions{
+		IdempotencyKey: key,
+		RequestDigest:  hex.EncodeToString(sum[:]),
+	}, nil
+}
+
 func (a API) queueTrain(w http.ResponseWriter, r *http.Request, user string) error {
 	var input TrainInput
 	if err := decode(w, r, &input); err != nil {
@@ -322,7 +344,16 @@ func (a API) queueTrain(w http.ResponseWriter, r *http.Request, user string) err
 	if err != nil {
 		return err
 	}
-	view, err := a.Repo.CreateTrainJob(r.Context(), project, user, twin.ID, plan, input)
+	opts, err := submissionOptions(r, struct {
+		Kind       string
+		TwinID     string
+		PlanDigest string
+		Input      TrainInput
+	}{"train", twin.ID, plan.Digest, input})
+	if err != nil {
+		return err
+	}
+	view, err := a.Repo.CreateTrainJob(r.Context(), project, user, twin.ID, plan, input, opts)
 	if err != nil {
 		return err
 	}
@@ -398,7 +429,15 @@ func (a API) queuePrediction(w http.ResponseWriter, r *http.Request, user string
 	if err := version.Manifest.ValidatePrediction(input.Inputs, input.Targets); err != nil {
 		return invalid(err.Error())
 	}
-	view, err := a.Repo.CreatePredictJob(r.Context(), project, user, twin.ID, version, input)
+	opts, err := submissionOptions(r, struct {
+		Kind   string
+		TwinID string
+		Input  PredictInput
+	}{"predict", twin.ID, input})
+	if err != nil {
+		return err
+	}
+	view, err := a.Repo.CreatePredictJob(r.Context(), project, user, twin.ID, version, input, opts)
 	if err != nil {
 		return err
 	}

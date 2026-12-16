@@ -105,11 +105,19 @@ type ProjectView struct {
 	NextVersionsCursor string           `json:"NextVersionsCursor,omitempty"`
 }
 
-// JobOutcome reports the terminal result of one leased job execution.
+// SubmissionOptions carries an optional caller-supplied idempotency key and
+// canonical request digest for duplicate job submission detection.
+type SubmissionOptions struct {
+	IdempotencyKey string
+	RequestDigest  string
+}
+
+// JobOutcome reports the terminal or retryable result of one leased job execution.
 type JobOutcome struct {
 	Version *Version
 	Result  *execution.IntervalPrediction
 	Err     error
+	RetryAt time.Time
 }
 
 // NormalizePageLimit validates and defaults a bounded page limit.
@@ -175,9 +183,9 @@ type APIRepository interface {
 	GetDataset(ctx context.Context, projectID, userID, datasetID string) (Dataset, error)
 	DeleteDataset(ctx context.Context, projectID, userID, datasetID string) error
 	GetTrainingInputs(ctx context.Context, projectID, userID, twinID, datasetID string) (Twin, Dataset, error)
-	CreateTrainJob(ctx context.Context, projectID, userID, twinID string, plan process.CompiledPlan, input TrainInput) (JobView, error)
+	CreateTrainJob(ctx context.Context, projectID, userID, twinID string, plan process.CompiledPlan, input TrainInput, opts SubmissionOptions) (JobView, error)
 	GetPredictionInputs(ctx context.Context, projectID, userID, twinID, versionID string) (Twin, Version, error)
-	CreatePredictJob(ctx context.Context, projectID, userID, twinID string, version Version, input PredictInput) (JobView, error)
+	CreatePredictJob(ctx context.Context, projectID, userID, twinID string, version Version, input PredictInput, opts SubmissionOptions) (JobView, error)
 	GetJob(ctx context.Context, projectID, userID, jobID string) (JobView, error)
 	CancelJob(ctx context.Context, projectID, userID, jobID string) (JobView, error)
 	ReauthorizeJob(ctx context.Context, projectID, userID, jobID string) (JobView, error)

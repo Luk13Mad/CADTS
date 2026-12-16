@@ -37,13 +37,16 @@ func TestLoadDefaultsJSONEnvAndSecrets(t *testing.T) {
 	}
 
 	env := map[string]string{
-		"CADTS_WORKERS": "5",
+		"CADTS_WORKERS":              "5",
+		"CADTS_PER_CONNECTION_LIMIT": "6",
+		"CADTS_MAX_RETRIES":          "4",
 	}
 	cfg, err := Load(cfgPath, func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Listen.Address != "127.0.0.1:9090" || cfg.Worker.Concurrency != 5 || cfg.Worker.ReplicateWorkers != 4 {
+	if cfg.Listen.Address != "127.0.0.1:9090" || cfg.Worker.Concurrency != 5 || cfg.Worker.ReplicateWorkers != 4 ||
+		cfg.Worker.PerConnectionLimit != 6 || cfg.Worker.MaxRetries != 4 {
 		t.Fatalf("unexpected loaded config: %+v", cfg)
 	}
 	if err := cfg.Validate(RoleAPI); err != nil {

@@ -105,13 +105,17 @@ type ProviderConfig struct {
 }
 
 type WorkerConfig struct {
-	ID               string `json:"id"`
-	Concurrency      int    `json:"concurrency"`
-	ReplicateWorkers int    `json:"replicateWorkers"`
-	LeaseTTLSec      int    `json:"leaseTtlSec"`
-	HeartbeatMs      int    `json:"heartbeatMs"`
-	PollIntervalMs   int    `json:"pollIntervalMs"`
-	DrainTimeoutSec  int    `json:"drainTimeoutSec"`
+	ID                 string `json:"id"`
+	Concurrency        int    `json:"concurrency"`
+	ReplicateWorkers   int    `json:"replicateWorkers"`
+	PerConnectionLimit int    `json:"perConnectionLimit"`
+	MaxRetries         int    `json:"maxRetries"`
+	RetryBaseDelayMs   int    `json:"retryBaseDelayMs"`
+	RetryMaxDelayMs    int    `json:"retryMaxDelayMs"`
+	LeaseTTLSec        int    `json:"leaseTtlSec"`
+	HeartbeatMs        int    `json:"heartbeatMs"`
+	PollIntervalMs     int    `json:"pollIntervalMs"`
+	DrainTimeoutSec    int    `json:"drainTimeoutSec"`
 }
 
 // DefaultLocal returns the default configuration for the local single-node workbench.
@@ -141,13 +145,17 @@ func DefaultLocal() Config {
 		},
 		Providers: map[string]ProviderConfig{},
 		Worker: WorkerConfig{
-			ID:               "local-worker",
-			Concurrency:      2,
-			ReplicateWorkers: 2,
-			LeaseTTLSec:      30,
-			HeartbeatMs:      100,
-			PollIntervalMs:   150,
-			DrainTimeoutSec:  10,
+			ID:                 "local-worker",
+			Concurrency:        2,
+			ReplicateWorkers:   2,
+			PerConnectionLimit: 4,
+			MaxRetries:         3,
+			RetryBaseDelayMs:   500,
+			RetryMaxDelayMs:    10000,
+			LeaseTTLSec:        30,
+			HeartbeatMs:        100,
+			PollIntervalMs:     150,
+			DrainTimeoutSec:    10,
 		},
 	}
 }
@@ -163,12 +171,16 @@ func defaultHostedBase() Config {
 		},
 		Providers: map[string]ProviderConfig{},
 		Worker: WorkerConfig{
-			Concurrency:      2,
-			ReplicateWorkers: 2,
-			LeaseTTLSec:      45,
-			HeartbeatMs:      5000,
-			PollIntervalMs:   1000,
-			DrainTimeoutSec:  30,
+			Concurrency:        2,
+			ReplicateWorkers:   2,
+			PerConnectionLimit: 4,
+			MaxRetries:         3,
+			RetryBaseDelayMs:   1000,
+			RetryMaxDelayMs:    30000,
+			LeaseTTLSec:        45,
+			HeartbeatMs:        5000,
+			PollIntervalMs:     1000,
+			DrainTimeoutSec:    30,
 		},
 	}
 }
@@ -322,6 +334,10 @@ func applyEnv(cfg *Config, getenv func(string) string) error {
 	}{
 		{"CADTS_WORKERS", &cfg.Worker.Concurrency},
 		{"CADTS_REPLICATE_WORKERS", &cfg.Worker.ReplicateWorkers},
+		{"CADTS_PER_CONNECTION_LIMIT", &cfg.Worker.PerConnectionLimit},
+		{"CADTS_MAX_RETRIES", &cfg.Worker.MaxRetries},
+		{"CADTS_RETRY_BASE_DELAY_MS", &cfg.Worker.RetryBaseDelayMs},
+		{"CADTS_RETRY_MAX_DELAY_MS", &cfg.Worker.RetryMaxDelayMs},
 		{"CADTS_LEASE_TTL_SEC", &cfg.Worker.LeaseTTLSec},
 		{"CADTS_HEARTBEAT_MS", &cfg.Worker.HeartbeatMs},
 		{"CADTS_POLL_INTERVAL_MS", &cfg.Worker.PollIntervalMs},
@@ -483,9 +499,19 @@ func (c Config) Validate(role Role) error {
 	if c.Worker.Concurrency < 1 || c.Worker.Concurrency > 16 || c.Worker.ReplicateWorkers < 1 || c.Worker.ReplicateWorkers > 16 {
 		return fmt.Errorf("job and replicate worker counts must be between 1 and 16")
 	}
+	if c.Worker.PerConnectionLimit < 0 || c.Worker.PerConnectionLimit > 64 {
+		return fmt.Errorf("perConnectionLimit must be between 0 and 64")
+	}
+	if c.Worker.MaxRetries < 0 || c.Worker.MaxRetries > 20 {
+		return fmt.Errorf("maxRetries must be between 0 and 20")
+	}
 	if c.Listen.ReadHeaderTimeoutSec < 0 || c.Listen.ShutdownTimeoutSec < 0 ||
-		c.Worker.LeaseTTLSec < 0 || c.Worker.HeartbeatMs < 0 || c.Worker.PollIntervalMs < 0 || c.Worker.DrainTimeoutSec < 0 {
+		c.Worker.LeaseTTLSec < 0 || c.Worker.HeartbeatMs < 0 || c.Worker.PollIntervalMs < 0 || c.Worker.DrainTimeoutSec < 0 ||
+		c.Worker.RetryBaseDelayMs < 0 || c.Worker.RetryMaxDelayMs < 0 {
 		return fmt.Errorf("timeout settings cannot be negative")
+	}
+	if c.Worker.RetryMaxDelayMs > 0 && c.Worker.RetryBaseDelayMs > c.Worker.RetryMaxDelayMs {
+		return fmt.Errorf("retryMaxDelayMs must be >= retryBaseDelayMs")
 	}
 	if err := c.OriginPolicy().Validate(); err != nil {
 		return err

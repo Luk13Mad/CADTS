@@ -78,7 +78,7 @@ func TestImportLocalWorkspaceAndReplayPrediction(t *testing.T) {
 		}},
 		Replicates: 5,
 		RootSeed:   19,
-	})
+	}, SubmissionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestImportLocalWorkspaceAndReplayPrediction(t *testing.T) {
 		Level:     0.9,
 		Seed:      42,
 	}
-	origPredJob, err := srcStore.CreatePredictJob(ctx, "local", "local-owner", twin.ID, ver, predInput)
+	origPredJob, err := srcStore.CreatePredictJob(ctx, "local", "local-owner", twin.ID, ver, predInput, SubmissionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestImportLocalWorkspaceAndReplayPrediction(t *testing.T) {
 	}
 
 	// Queue one extra active job to test dry-run active-job detection, then close the stopped store.
-	queuedJob, err := srcStore.CreatePredictJob(ctx, "local", "local-owner", twin.ID, ver, predInput)
+	queuedJob, err := srcStore.CreatePredictJob(ctx, "local", "local-owner", twin.ID, ver, predInput, SubmissionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestImportLocalWorkspaceAndReplayPrediction(t *testing.T) {
 	if importedVer.Manifest.Initial[0].Handle.ConnectionID != "hosted-ref" {
 		t.Fatalf("expected remapped handle connection hosted-ref, got %+v", importedVer.Manifest.Initial[0].Handle)
 	}
-	replayJob, err := targetRepo.CreatePredictJob(ctx, "hosted-proj", "hosted-owner", twin.ID, importedVer, predInput)
+	replayJob, err := targetRepo.CreatePredictJob(ctx, "hosted-proj", "hosted-owner", twin.ID, importedVer, predInput, SubmissionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/Luk13Mad/cadts/internal/model"
 	"github.com/Luk13Mad/cadts/internal/process"
 	"github.com/Luk13Mad/cadts/internal/reference"
+	"github.com/Luk13Mad/cadts/internal/remote"
 )
 
 // memoryRepository is an in-memory reference implementation of APIRepository and
@@ -421,7 +422,7 @@ func (m *memoryRepository) GetTrainingInputs(ctx context.Context, projectID, use
 	return twin, ds, err
 }
 
-func (m *memoryRepository) CreateTrainJob(ctx context.Context, projectID, userID, twinID string, plan process.CompiledPlan, input TrainInput) (JobView, error) {
+func (m *memoryRepository) CreateTrainJob(ctx context.Context, projectID, userID, twinID string, plan process.CompiledPlan, input TrainInput, opts SubmissionOptions) (JobView, error) {
 	if err := ctx.Err(); err != nil {
 		return JobView{}, err
 	}
@@ -429,6 +430,16 @@ func (m *memoryRepository) CreateTrainJob(ctx context.Context, projectID, userID
 	defer m.mu.Unlock()
 	if err := application.Authorize(membershipOf(m.data, projectID, userID), projectID, userID, application.ActionTrain); err != nil {
 		return JobView{}, err
+	}
+	if opts.IdempotencyKey != "" {
+		for _, candidate := range m.data.Jobs {
+			if candidate.ProjectID == projectID && candidate.UserID == userID && candidate.Kind == "train" && candidate.IdempotencyKey == opts.IdempotencyKey {
+				if candidate.RequestDigest != opts.RequestDigest {
+					return JobView{}, conflictErr("idempotency key already used with a different request")
+				}
+				return publicJob(candidate, false), nil
+			}
+		}
 	}
 	twin := m.data.Twins[twinID]
 	if twin.ProjectID != projectID || m.data.Datasets[input.DatasetID].ProjectID != projectID {
@@ -438,6 +449,7 @@ func (m *memoryRepository) CreateTrainJob(ctx context.Context, projectID, userID
 	job := Job{
 		ID: rand.Text(), ProjectID: projectID, UserID: userID, TwinID: twin.ID, Revision: twin.Revision,
 		Kind: "train", Status: queued, Phase: queued, Sequence: m.data.Sequence,
+		IdempotencyKey: opts.IdempotencyKey, RequestDigest: opts.RequestDigest,
 		Plan: plan, Train: &input, Total: len(input.Mappings) * (input.Replicates + 1),
 	}
 	m.data.Jobs[job.ID] = job
@@ -480,7 +492,7 @@ func (m *memoryRepository) hydrateVersion(ctx context.Context, v Version) (Versi
 	return v, nil
 }
 
-func (m *memoryRepository) CreatePredictJob(ctx context.Context, projectID, userID, twinID string, version Version, input PredictInput) (JobView, error) {
+func (m *memoryRepository) CreatePredictJob(ctx context.Context, projectID, userID, twinID string, version Version, input PredictInput, opts SubmissionOptions) (JobView, error) {
 	if err := ctx.Err(); err != nil {
 		return JobView{}, err
 	}
@@ -488,6 +500,16 @@ func (m *memoryRepository) CreatePredictJob(ctx context.Context, projectID, user
 	defer m.mu.Unlock()
 	if err := application.Authorize(membershipOf(m.data, projectID, userID), projectID, userID, application.ActionPredict); err != nil {
 		return JobView{}, err
+	}
+	if opts.IdempotencyKey != "" {
+		for _, candidate := range m.data.Jobs {
+			if candidate.ProjectID == projectID && candidate.UserID == userID && candidate.Kind == "predict" && candidate.IdempotencyKey == opts.IdempotencyKey {
+				if candidate.RequestDigest != opts.RequestDigest {
+					return JobView{}, conflictErr("idempotency key already used with a different request")
+				}
+				return publicJob(candidate, false), nil
+			}
+		}
 	}
 	twin := m.data.Twins[twinID]
 	stored := m.data.Versions[input.VersionID]
@@ -502,6 +524,7 @@ func (m *memoryRepository) CreatePredictJob(ctx context.Context, projectID, user
 	job := Job{
 		ID: rand.Text(), ProjectID: projectID, UserID: userID, TwinID: twin.ID, Revision: stored.Revision,
 		Kind: "predict", Status: queued, Phase: queued, Sequence: m.data.Sequence,
+		IdempotencyKey: opts.IdempotencyKey, RequestDigest: opts.RequestDigest,
 		Predict: &input, VersionID: version.ID, Total: total,
 	}
 	m.data.Jobs[job.ID] = job
@@ -569,6 +592,8 @@ func (m *memoryRepository) ReauthorizeJob(ctx context.Context, projectID, userID
 		return JobView{}, conflictErr("only the waiting job's initiator can resume it")
 	}
 	job.Status, job.Phase, job.Error = queued, queued, ""
+	job.NextEligibleAt = time.Time{}
+	job.RetryCount = 0
 	m.data.Jobs[jobID] = job
 	return publicJob(job, false), nil
 }
@@ -590,6 +615,8 @@ func (m *memoryRepository) RetryJob(ctx context.Context, projectID, userID, jobI
 		return JobView{}, conflictErr("training dataset was deleted")
 	}
 	job.Status, job.Phase, job.Error = queued, queued, ""
+	job.NextEligibleAt = time.Time{}
+	job.RetryCount = 0
 	m.data.Jobs[jobID] = job
 	return publicJob(job, false), nil
 }
@@ -626,8 +653,9 @@ func (m *memoryRepository) ClaimJob(ctx context.Context, workerID string, leaseT
 	now := time.Now()
 	var selected Job
 	for _, job := range m.data.Jobs {
-		eligible := job.Status == queued || (job.Status == running && !job.LeaseUntil.IsZero() && now.After(job.LeaseUntil))
-		if eligible && (selected.ID == "" || job.Sequence < selected.Sequence) {
+		queuedReady := job.Status == queued && (job.NextEligibleAt.IsZero() || !now.Before(job.NextEligibleAt))
+		leaseExpired := job.Status == running && !job.LeaseUntil.IsZero() && now.After(job.LeaseUntil)
+		if (queuedReady || leaseExpired) && (selected.ID == "" || job.Sequence < selected.Sequence) {
 			selected = job
 		}
 	}
@@ -786,22 +814,35 @@ func (m *memoryRepository) CompleteJob(ctx context.Context, job Job, outcome Job
 	}
 
 	m.mu.Lock()
-	current := m.data.Jobs[job.ID]
-	if current.Status != running || current.Attempt != job.Attempt {
+	check := access(m.data, job)
+	if errors.Is(check, ErrStaleJob) {
 		m.mu.Unlock()
+		for _, ref := range refs {
+			_ = m.payloads.Delete(ctx, ref)
+		}
 		return ErrStaleJob
 	}
+	current := m.data.Jobs[job.ID]
 	err := outcome.Err
-	if check := access(m.data, job); check != nil {
+	if check != nil {
 		err = check
 	}
 	finished := false
 	switch {
+	case errors.Is(err, remote.ErrReauthorization):
+		current.Status, current.Phase = waiting, "authorization"
+		current.Error = remote.ErrReauthorization.Error()
+	case err != nil && !outcome.RetryAt.IsZero() && check == nil:
+		current.Status, current.Phase, current.Error = queued, "retrying", err.Error()
+		current.RetryCount++
+		current.NextEligibleAt = outcome.RetryAt
+		current.WorkerID = ""
 	case err != nil:
 		current.Status, current.Phase, current.Error = failed, "failed", err.Error()
 	default:
 		finished = true
 		current.Status, current.Phase, current.Completed = success, "finished", current.Total
+		current.NextEligibleAt = time.Time{}
 		if storedVer != nil {
 			m.data.Versions[storedVer.ID] = *storedVer
 			current.VersionID = storedVer.ID
@@ -810,6 +851,7 @@ func (m *memoryRepository) CompleteJob(ctx context.Context, job Job, outcome Job
 		current.ResultRef = resRef
 		current.Result = nil
 	}
+	current.LeaseUntil = time.Time{}
 	m.data.Jobs[job.ID] = current
 	m.mu.Unlock()
 	if !finished {
@@ -1072,7 +1114,7 @@ func TestAPIHostedFlowsAndPagination(t *testing.T) {
 		Replicates: 0, RootSeed: 1,
 	}
 	for range 3 {
-		jv, err := mem.CreateTrainJob(t.Context(), createdProj.ID, "creator1", twin.ID, plan, trainInput)
+		jv, err := mem.CreateTrainJob(t.Context(), createdProj.ID, "creator1", twin.ID, plan, trainInput, SubmissionOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}

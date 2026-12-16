@@ -23,7 +23,7 @@ func TestEmbeddedMigrationsStructure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) == 0 || migrations[0].Version != RequiredSchemaVersion {
+	if len(migrations) < 2 || migrations[len(migrations)-1].Version != RequiredSchemaVersion {
 		t.Fatalf("unexpected migrations: %+v", migrations)
 	}
 	ddl := migrations[0].SQL
@@ -46,6 +46,18 @@ func TestEmbeddedMigrationsStructure(t *testing.T) {
 	} {
 		if !strings.Contains(ddl, want) {
 			t.Fatalf("migration 0001 missing expected clause %q", want)
+		}
+	}
+	ddl2 := migrations[1].SQL
+	for _, want := range []string{
+		"retry_count",
+		"next_eligible_at",
+		"idempotency_key",
+		"request_digest",
+		"idx_jobs_idempotency_unique",
+	} {
+		if !strings.Contains(ddl2, want) {
+			t.Fatalf("migration 0002 missing expected clause %q", want)
 		}
 	}
 }
@@ -164,7 +176,7 @@ func TestMigrateCheckSchemaAndUploadRollback(t *testing.T) {
 	}
 
 	applied, err := Migrate(t.Context(), db)
-	if err != nil || len(applied) != 1 || applied[0] != 1 {
+	if err != nil || len(applied) != 2 || applied[0] != 1 || applied[1] != 2 {
 		t.Fatalf("unexpected Migrate result: applied=%v err=%v", applied, err)
 	}
 	if err := CheckSchema(t.Context(), db); err != nil {

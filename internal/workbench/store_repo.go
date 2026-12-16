@@ -572,17 +572,31 @@ func (s *Store) GetTrainingInputs(ctx context.Context, projectID, userID, twinID
 	return twin, ds, nil
 }
 
-func (s *Store) CreateTrainJob(ctx context.Context, projectID, userID, twinID string, plan process.CompiledPlan, input TrainInput) (JobView, error) {
+func (s *Store) CreateTrainJob(ctx context.Context, projectID, userID, twinID string, plan process.CompiledPlan, input TrainInput, opts SubmissionOptions) (JobView, error) {
 	if err := ctx.Err(); err != nil {
 		return JobView{}, err
 	}
 	job := Job{
 		ID: rand.Text(), ProjectID: projectID, UserID: userID, Kind: "train", Status: queued, Phase: queued,
+		IdempotencyKey: opts.IdempotencyKey, RequestDigest: opts.RequestDigest,
 		Plan: plan, Train: &input, Total: len(input.Mappings) * (input.Replicates + 1),
 	}
+	var existing *JobView
 	err := s.update(func(st *state) error {
 		if err := application.Authorize(membershipOf(*st, projectID, userID), projectID, userID, application.ActionTrain); err != nil {
 			return err
+		}
+		if opts.IdempotencyKey != "" {
+			for _, candidate := range st.Jobs {
+				if candidate.ProjectID == projectID && candidate.UserID == userID && candidate.Kind == "train" && candidate.IdempotencyKey == opts.IdempotencyKey {
+					if candidate.RequestDigest != opts.RequestDigest {
+						return conflictErr("idempotency key already used with a different request")
+					}
+					v := publicJob(candidate, false)
+					existing = &v
+					return nil
+				}
+			}
 		}
 		twin := st.Twins[twinID]
 		if twin.ProjectID != projectID {
@@ -599,6 +613,9 @@ func (s *Store) CreateTrainJob(ctx context.Context, projectID, userID, twinID st
 	})
 	if err != nil {
 		return JobView{}, err
+	}
+	if existing != nil {
+		return *existing, nil
 	}
 	return publicJob(job, false), nil
 }
@@ -630,7 +647,7 @@ func (s *Store) GetPredictionInputs(ctx context.Context, projectID, userID, twin
 	return twin, version, nil
 }
 
-func (s *Store) CreatePredictJob(ctx context.Context, projectID, userID, twinID string, version Version, input PredictInput) (JobView, error) {
+func (s *Store) CreatePredictJob(ctx context.Context, projectID, userID, twinID string, version Version, input PredictInput, opts SubmissionOptions) (JobView, error) {
 	if err := ctx.Err(); err != nil {
 		return JobView{}, err
 	}
@@ -640,11 +657,25 @@ func (s *Store) CreatePredictJob(ctx context.Context, projectID, userID, twinID 
 	}
 	job := Job{
 		ID: rand.Text(), ProjectID: projectID, UserID: userID, Kind: "predict", Status: queued, Phase: queued,
+		IdempotencyKey: opts.IdempotencyKey, RequestDigest: opts.RequestDigest,
 		Predict: &input, VersionID: version.ID, Total: total,
 	}
+	var existing *JobView
 	err := s.update(func(st *state) error {
 		if err := application.Authorize(membershipOf(*st, projectID, userID), projectID, userID, application.ActionPredict); err != nil {
 			return err
+		}
+		if opts.IdempotencyKey != "" {
+			for _, candidate := range st.Jobs {
+				if candidate.ProjectID == projectID && candidate.UserID == userID && candidate.Kind == "predict" && candidate.IdempotencyKey == opts.IdempotencyKey {
+					if candidate.RequestDigest != opts.RequestDigest {
+						return conflictErr("idempotency key already used with a different request")
+					}
+					v := publicJob(candidate, false)
+					existing = &v
+					return nil
+				}
+			}
 		}
 		twin := st.Twins[twinID]
 		storedVer := st.Versions[input.VersionID]
@@ -659,6 +690,9 @@ func (s *Store) CreatePredictJob(ctx context.Context, projectID, userID, twinID 
 	})
 	if err != nil {
 		return JobView{}, err
+	}
+	if existing != nil {
+		return *existing, nil
 	}
 	return publicJob(job, false), nil
 }
@@ -720,6 +754,8 @@ func (s *Store) ReauthorizeJob(ctx context.Context, projectID, userID, jobID str
 			return conflictErr("only the waiting job's initiator can resume it")
 		}
 		job.Status, job.Phase, job.Error = queued, queued, ""
+		job.NextEligibleAt = time.Time{}
+		job.RetryCount = 0
 		st.Jobs[jobID] = job
 		return nil
 	})
@@ -743,6 +779,8 @@ func (s *Store) RetryJob(ctx context.Context, projectID, userID, jobID string) (
 			return conflictErr("training dataset was deleted")
 		}
 		job.Status, job.Phase, job.Error = queued, queued, ""
+		job.NextEligibleAt = time.Time{}
+		job.RetryCount = 0
 		st.Jobs[jobID] = job
 		return nil
 	})
@@ -784,7 +822,9 @@ func (s *Store) ClaimJob(ctx context.Context, workerID string, leaseTTL time.Dur
 	var found bool
 	s.view(func(st state) {
 		for _, job := range st.Jobs {
-			if job.Status == queued || (job.Status == running && !job.LeaseUntil.IsZero() && now.After(job.LeaseUntil)) {
+			queuedReady := job.Status == queued && (job.NextEligibleAt.IsZero() || !now.Before(job.NextEligibleAt))
+			leaseExpired := job.Status == running && !job.LeaseUntil.IsZero() && now.After(job.LeaseUntil)
+			if queuedReady || leaseExpired {
 				found = true
 				break
 			}
@@ -797,8 +837,9 @@ func (s *Store) ClaimJob(ctx context.Context, workerID string, leaseTTL time.Dur
 	err := s.update(func(st *state) error {
 		now := time.Now()
 		for _, job := range st.Jobs {
-			eligible := job.Status == queued || (job.Status == running && !job.LeaseUntil.IsZero() && now.After(job.LeaseUntil))
-			if eligible && (selected.ID == "" || job.Sequence < selected.Sequence) {
+			queuedReady := job.Status == queued && (job.NextEligibleAt.IsZero() || !now.Before(job.NextEligibleAt))
+			leaseExpired := job.Status == running && !job.LeaseUntil.IsZero() && now.After(job.LeaseUntil)
+			if (queuedReady || leaseExpired) && (selected.ID == "" || job.Sequence < selected.Sequence) {
 				selected = job
 			}
 		}
@@ -952,18 +993,25 @@ func (s *Store) CompleteJob(ctx context.Context, job Job, outcome JobOutcome) er
 			return ErrStaleJob
 		}
 		err := outcome.Err
-		if check := access(*st, job); check != nil {
-			err = check
+		authErr := access(*st, job)
+		if authErr != nil {
+			err = authErr
 		}
 		switch {
 		case errors.Is(err, remote.ErrReauthorization):
 			current.Status, current.Phase = waiting, "authorization"
 			current.Error = remote.ErrReauthorization.Error()
+		case err != nil && !outcome.RetryAt.IsZero() && authErr == nil:
+			current.Status, current.Phase, current.Error = queued, "retrying", err.Error()
+			current.RetryCount++
+			current.NextEligibleAt = outcome.RetryAt
+			current.WorkerID = ""
 		case err != nil:
 			current.Status, current.Phase, current.Error = failed, "failed", err.Error()
 		default:
 			finished = true
 			current.Status, current.Phase, current.Completed = success, "finished", current.Total
+			current.NextEligibleAt = time.Time{}
 			if storedVersion != nil {
 				st.Versions[storedVersion.ID] = *storedVersion
 				current.VersionID = storedVersion.ID

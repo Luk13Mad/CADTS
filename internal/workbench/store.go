@@ -86,28 +86,32 @@ const (
 )
 
 type Job struct {
-	ID         string                        `json:"ID"`
-	ProjectID  string                        `json:"ProjectID"`
-	UserID     string                        `json:"UserID"`
-	TwinID     string                        `json:"TwinID"`
-	Revision   int                           `json:"Revision"`
-	Kind       string                        `json:"Kind"`
-	Status     string                        `json:"Status"`
-	Sequence   uint64                        `json:"Sequence"`
-	Attempt    uint64                        `json:"Attempt"`
-	WorkerID   string                        `json:"WorkerID,omitempty"`
-	LeaseUntil time.Time                     `json:"LeaseUntil,omitempty"`
-	Plan       process.CompiledPlan          `json:"Plan"`
-	Train      *TrainInput                   `json:"Train"`
-	Predict    *PredictInput                 `json:"Predict"`
-	Fits       map[string]model.FitHandle    `json:"Fits"`
-	Error      string                        `json:"Error"`
-	Completed  int                           `json:"Completed"`
-	Total      int                           `json:"Total"`
-	Phase      string                        `json:"Phase"`
-	VersionID  string                        `json:"VersionID"`
-	ResultRef  *PayloadRef                   `json:"ResultRef,omitempty"`
-	Result     *execution.IntervalPrediction `json:"Result,omitempty"`
+	ID             string                        `json:"ID"`
+	ProjectID      string                        `json:"ProjectID"`
+	UserID         string                        `json:"UserID"`
+	TwinID         string                        `json:"TwinID"`
+	Revision       int                           `json:"Revision"`
+	Kind           string                        `json:"Kind"`
+	Status         string                        `json:"Status"`
+	Sequence       uint64                        `json:"Sequence"`
+	Attempt        uint64                        `json:"Attempt"`
+	RetryCount     int                           `json:"RetryCount,omitempty"`
+	WorkerID       string                        `json:"WorkerID,omitempty"`
+	LeaseUntil     time.Time                     `json:"LeaseUntil,omitempty"`
+	NextEligibleAt time.Time                     `json:"NextEligibleAt,omitempty"`
+	IdempotencyKey string                        `json:"IdempotencyKey,omitempty"`
+	RequestDigest  string                        `json:"RequestDigest,omitempty"`
+	Plan           process.CompiledPlan          `json:"Plan"`
+	Train          *TrainInput                   `json:"Train"`
+	Predict        *PredictInput                 `json:"Predict"`
+	Fits           map[string]model.FitHandle    `json:"Fits"`
+	Error          string                        `json:"Error"`
+	Completed      int                           `json:"Completed"`
+	Total          int                           `json:"Total"`
+	Phase          string                        `json:"Phase"`
+	VersionID      string                        `json:"VersionID"`
+	ResultRef      *PayloadRef                   `json:"ResultRef,omitempty"`
+	Result         *execution.IntervalPrediction `json:"Result,omitempty"`
 }
 
 type fitCheckpoint struct {

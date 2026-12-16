@@ -909,7 +909,31 @@ func (r *Repository) GetTrainingInputs(ctx context.Context, projectID, userID, t
 	return tw, ds, nil
 }
 
-func (r *Repository) CreateTrainJob(ctx context.Context, projectID, userID, twinID string, plan process.CompiledPlan, input workbench.TrainInput) (workbench.JobView, error) {
+func lookupIdempotentJobTx(ctx context.Context, q queryRunner, projectID, userID, kind string, opts workbench.SubmissionOptions) (workbench.JobView, bool, error) {
+	if opts.IdempotencyKey == "" {
+		return workbench.JobView{}, false, nil
+	}
+	var jv workbench.JobView
+	var existingDigest string
+	err := q.QueryRowContext(ctx, `
+		SELECT id, kind, status, twin_id, user_id, phase, error_message, version_id, completed, total, request_digest
+		FROM jobs
+		WHERE project_id = $1 AND user_id = $2 AND kind = $3 AND idempotency_key = $4`,
+		projectID, userID, kind, opts.IdempotencyKey,
+	).Scan(&jv.ID, &jv.Kind, &jv.Status, &jv.TwinID, &jv.UserID, &jv.Phase, &jv.Error, &jv.VersionID, &jv.Completed, &jv.Total, &existingDigest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return workbench.JobView{}, false, nil
+	}
+	if err != nil {
+		return workbench.JobView{}, false, err
+	}
+	if existingDigest != opts.RequestDigest {
+		return workbench.JobView{}, false, workbench.ConflictErr("idempotency key already used with a different request")
+	}
+	return jv, true, nil
+}
+
+func (r *Repository) CreateTrainJob(ctx context.Context, projectID, userID, twinID string, plan process.CompiledPlan, input workbench.TrainInput, opts workbench.SubmissionOptions) (workbench.JobView, error) {
 	planRaw, err := json.Marshal(plan)
 	if err != nil {
 		return workbench.JobView{}, err
@@ -931,6 +955,11 @@ func (r *Repository) CreateTrainJob(ctx context.Context, projectID, userID, twin
 	if err := application.Authorize(m, projectID, userID, application.ActionTrain); err != nil {
 		return workbench.JobView{}, err
 	}
+	if existing, found, err := lookupIdempotentJobTx(ctx, tx, projectID, userID, "train", opts); err != nil {
+		return workbench.JobView{}, err
+	} else if found {
+		return existing, nil
+	}
 	var rev int
 	if err := tx.QueryRowContext(ctx, `SELECT revision FROM twins WHERE project_id = $1 AND id = $2`, projectID, twinID).Scan(&rev); errors.Is(err, sql.ErrNoRows) {
 		return workbench.JobView{}, workbench.ErrNotFound
@@ -947,9 +976,9 @@ func (r *Repository) CreateTrainJob(ctx context.Context, projectID, userID, twin
 	jobID := rand.Text()
 	total := len(input.Mappings) * (input.Replicates + 1)
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO jobs (project_id, id, user_id, twin_id, revision, kind, status, plan_json, train_json, dataset_id, total, phase)
-		VALUES ($1, $2, $3, $4, $5, 'train', 'queued', $6, $7, $8, $9, 'queued')`,
-		projectID, jobID, userID, twinID, rev, planRaw, trainRaw, input.DatasetID, total,
+		INSERT INTO jobs (project_id, id, user_id, twin_id, revision, kind, status, idempotency_key, request_digest, plan_json, train_json, dataset_id, total, phase)
+		VALUES ($1, $2, $3, $4, $5, 'train', 'queued', $6, $7, $8, $9, $10, $11, 'queued')`,
+		projectID, jobID, userID, twinID, rev, opts.IdempotencyKey, opts.RequestDigest, planRaw, trainRaw, input.DatasetID, total,
 	); err != nil {
 		return workbench.JobView{}, err
 	}
@@ -983,7 +1012,7 @@ func (r *Repository) GetPredictionInputs(ctx context.Context, projectID, userID,
 	return tw, v, nil
 }
 
-func (r *Repository) CreatePredictJob(ctx context.Context, projectID, userID, twinID string, version workbench.Version, input workbench.PredictInput) (workbench.JobView, error) {
+func (r *Repository) CreatePredictJob(ctx context.Context, projectID, userID, twinID string, version workbench.Version, input workbench.PredictInput, opts workbench.SubmissionOptions) (workbench.JobView, error) {
 	predictRaw, err := json.Marshal(input)
 	if err != nil {
 		return workbench.JobView{}, err
@@ -1005,6 +1034,11 @@ func (r *Repository) CreatePredictJob(ctx context.Context, projectID, userID, tw
 	if err := application.Authorize(m, projectID, userID, application.ActionPredict); err != nil {
 		return workbench.JobView{}, err
 	}
+	if existing, found, err := lookupIdempotentJobTx(ctx, tx, projectID, userID, "predict", opts); err != nil {
+		return workbench.JobView{}, err
+	} else if found {
+		return existing, nil
+	}
 	var rev int
 	err = tx.QueryRowContext(ctx, `
 		SELECT v.revision
@@ -1022,9 +1056,9 @@ func (r *Repository) CreatePredictJob(ctx context.Context, projectID, userID, tw
 
 	jobID := rand.Text()
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO jobs (project_id, id, user_id, twin_id, revision, kind, status, predict_json, version_id, total, phase)
-		VALUES ($1, $2, $3, $4, $5, 'predict', 'queued', $6, $7, $8, 'queued')`,
-		projectID, jobID, userID, twinID, rev, predictRaw, version.ID, total,
+		INSERT INTO jobs (project_id, id, user_id, twin_id, revision, kind, status, idempotency_key, request_digest, predict_json, version_id, total, phase)
+		VALUES ($1, $2, $3, $4, $5, 'predict', 'queued', $6, $7, $8, $9, $10, 'queued')`,
+		projectID, jobID, userID, twinID, rev, opts.IdempotencyKey, opts.RequestDigest, predictRaw, version.ID, total,
 	); err != nil {
 		return workbench.JobView{}, err
 	}
@@ -1174,7 +1208,7 @@ func (r *Repository) requeueJob(ctx context.Context, projectID, userID, jobID, e
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE jobs SET status = 'queued', phase = 'queued', error_message = '', updated_at = NOW()
+		UPDATE jobs SET status = 'queued', phase = 'queued', error_message = '', retry_count = 0, next_eligible_at = NULL, updated_at = NOW()
 		WHERE project_id = $1 AND id = $2`, projectID, jobID); err != nil {
 		return workbench.JobView{}, err
 	}
@@ -1208,7 +1242,7 @@ func (r *Repository) ClaimJob(ctx context.Context, workerID string, leaseTTL tim
 		WITH candidate AS (
 			SELECT project_id, id
 			FROM jobs
-			WHERE status = 'queued'
+			WHERE (status = 'queued' AND (next_eligible_at IS NULL OR next_eligible_at <= NOW()))
 			   OR (status = 'running' AND lease_until IS NOT NULL AND lease_until < NOW())
 			ORDER BY sequence ASC
 			FOR UPDATE SKIP LOCKED
@@ -1219,17 +1253,20 @@ func (r *Repository) ClaimJob(ctx context.Context, workerID string, leaseTTL tim
 			attempt = j.attempt + 1,
 			worker_id = $1,
 			lease_until = CASE WHEN $2::bigint IS NULL THEN NULL ELSE NOW() + ($2::bigint * interval '1 millisecond') END,
+			next_eligible_at = NULL,
 			phase = j.kind,
 			updated_at = NOW()
 		FROM candidate
 		WHERE j.project_id = candidate.project_id AND j.id = candidate.id
 		RETURNING j.id, j.project_id, j.user_id, j.twin_id, j.revision, j.kind, j.status,
-			j.sequence, j.attempt, j.worker_id, j.lease_until, j.plan_json, j.train_json, j.predict_json,
+			j.sequence, j.attempt, j.retry_count, j.worker_id, j.lease_until, j.next_eligible_at,
+			j.idempotency_key, j.request_digest, j.plan_json, j.train_json, j.predict_json,
 			j.error_message, j.completed, j.total, j.phase, j.version_id`,
 		workerID, leaseMS,
 	).Scan(
 		&job.ID, &job.ProjectID, &job.UserID, &job.TwinID, &job.Revision, &job.Kind, &job.Status,
-		&seq, &attempt, &job.WorkerID, &nullableTime{&job.LeaseUntil}, &planRaw, &trainRaw, &predictRaw,
+		&seq, &attempt, &job.RetryCount, &job.WorkerID, &nullableTime{&job.LeaseUntil}, &nullableTime{&job.NextEligibleAt},
+		&job.IdempotencyKey, &job.RequestDigest, &planRaw, &trainRaw, &predictRaw,
 		&job.Error, &job.Completed, &job.Total, &job.Phase, &job.VersionID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1507,11 +1544,13 @@ func (r *Repository) CompleteJob(ctx context.Context, job workbench.Job, outcome
 	}
 
 	effectiveErr := outcome.Err
+	var authErr error
 	if m, mErr := membershipQuery(ctx, tx, job.ProjectID, dbUser); mErr != nil {
 		cleanupUploads()
 		return mErr
-	} else if authErr := application.Authorize(m, job.ProjectID, dbUser, application.Action(kind)); authErr != nil {
-		effectiveErr = authErr
+	} else if aErr := application.Authorize(m, job.ProjectID, dbUser, application.Action(kind)); aErr != nil {
+		authErr = aErr
+		effectiveErr = aErr
 	}
 
 	finished := false
@@ -1522,6 +1561,17 @@ func (r *Repository) CompleteJob(ctx context.Context, job workbench.Job, outcome
 			SET status = 'awaiting_authorization', phase = 'authorization', error_message = $1, lease_until = NULL, updated_at = NOW()
 			WHERE project_id = $2 AND id = $3`,
 			remote.ErrReauthorization.Error(), job.ProjectID, job.ID,
+		); err != nil {
+			cleanupUploads()
+			return err
+		}
+	case effectiveErr != nil && !outcome.RetryAt.IsZero() && authErr == nil:
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE jobs
+			SET status = 'queued', phase = 'retrying', error_message = $1, retry_count = retry_count + 1,
+				next_eligible_at = $2, worker_id = '', lease_until = NULL, updated_at = NOW()
+			WHERE project_id = $3 AND id = $4`,
+			effectiveErr.Error(), outcome.RetryAt.UTC(), job.ProjectID, job.ID,
 		); err != nil {
 			cleanupUploads()
 			return err

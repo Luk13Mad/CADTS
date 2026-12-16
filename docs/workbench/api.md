@@ -19,8 +19,8 @@ All routes under `P = /api/v1/projects/{project}` pass through `withUser`, which
 | `GET P/datasets/{dataset}` | `ActionTrain` | Returns full `Dataset` tables on demand (`404` if missing, `403` for `Consumer`) |
 | `DELETE P/datasets/{dataset}` | `ActionTrain` | Deletes an unused dataset snapshot (`204`); returns `409` if referenced by any trained version or active (`queued`/`running`/`awaiting_authorization`) training job |
 | `POST P/twins/{twin}/training-preview` | `ActionTrain` | Compiles spec, checks `0..10000` replicates & connections, returns `[]EdgeAlignment` |
-| `POST P/twins/{twin}/train` | `ActionTrain` | Runs `checkTraining`, queues `train` job (`Total = len(Mappings)*(Replicates+1)`), returns `202` |
-| `POST P/twins/{twin}/predict` | `ActionPredict` | Pins `VersionID`, synchronously validates targets, external inputs, level & replicates via `Manifest.ValidatePrediction`, sets `Total = ReplicateCount` (or `1`), returns `202` |
+| `POST P/twins/{twin}/train` | `ActionTrain` | Runs `checkTraining`, queues `train` job (`Total = len(Mappings)*(Replicates+1)`), returns `202`; honors optional `Idempotency-Key` header scoped to `(project, user, train)` (`409` on digest mismatch, `400` if > 256 chars) |
+| `POST P/twins/{twin}/predict` | `ActionPredict` | Pins `VersionID`, synchronously validates targets, external inputs, level & replicates via `Manifest.ValidatePrediction`, sets `Total = ReplicateCount` (or `1`), returns `202`; honors optional `Idempotency-Key` header scoped to `(project, user, predict)` (`409` on digest mismatch) |
 | `GET P/jobs/{job}` | `CanViewJob` | Returns `jobView` including `Result` (`IntervalPrediction`) when present (`404` if unauthorized) |
 | `POST P/jobs/{job}/cancel` | `CanViewJob` | Marks `queued`, `running`, or `awaiting_authorization` job as `cancelled` (`409` if finished) and cleans up checkpoint file |
 | `POST P/jobs/{job}/reauthorize` | `CanViewJob` + initiator | Requeues `awaiting_authorization` job (`409` otherwise) |

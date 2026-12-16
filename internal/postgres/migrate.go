@@ -15,7 +15,7 @@ import (
 )
 
 // RequiredSchemaVersion is the schema migration version expected by this binary.
-const RequiredSchemaVersion = 1
+const RequiredSchemaVersion = 2
 
 //go:embed migrations/*.sql
 var migrationFiles embed.FS

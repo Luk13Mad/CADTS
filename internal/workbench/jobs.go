@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Luk13Mad/cadts/internal/application"
 	"github.com/Luk13Mad/cadts/internal/data"
 	"github.com/Luk13Mad/cadts/internal/execution"
 	"github.com/Luk13Mad/cadts/internal/model"
@@ -16,18 +17,56 @@ import (
 )
 
 // Runner claims queued jobs from Repo, renews leases while enforcing current
-// authorization, executes training/prediction via Engine and Transport, and
-// publishes results through fenced writes.
+// authorization, enforces per-connection concurrency and bounded transient retries,
+// executes training/prediction via Engine and Transport, and publishes results
+// through fenced writes.
 type Runner struct {
-	Repo              WorkerRepository
-	Transport         remote.Backend
-	Engine            execution.Engine
-	WorkerID          string
-	Workers           int
-	ReplicateWorkers  int
-	LeaseTTL          time.Duration
-	HeartbeatInterval time.Duration
-	PollInterval      time.Duration
+	Repo               WorkerRepository
+	Transport          remote.Backend
+	Engine             execution.Engine
+	WorkerID           string
+	Workers            int
+	ReplicateWorkers   int
+	PerConnectionLimit int
+	MaxRetries         int
+	RetryBaseDelay     time.Duration
+	RetryMaxDelay      time.Duration
+	LeaseTTL           time.Duration
+	HeartbeatInterval  time.Duration
+	PollInterval       time.Duration
+}
+
+type connectionLimiter struct {
+	limit int
+	mu    sync.Mutex
+	sems  map[string]chan struct{}
+}
+
+func newConnectionLimiter(limit int) *connectionLimiter {
+	return &connectionLimiter{
+		limit: limit,
+		sems:  make(map[string]chan struct{}),
+	}
+}
+
+func (l *connectionLimiter) acquire(ctx context.Context, connID string) (func(), error) {
+	if l == nil || l.limit <= 0 {
+		return func() {}, nil
+	}
+	l.mu.Lock()
+	ch := l.sems[connID]
+	if ch == nil {
+		ch = make(chan struct{}, l.limit)
+		l.sems[connID] = ch
+	}
+	l.mu.Unlock()
+
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (r Runner) workerID() string {
@@ -58,12 +97,82 @@ func (r Runner) pollInterval() time.Duration {
 	return 150 * time.Millisecond
 }
 
+func (r Runner) perConnectionLimit() int {
+	if r.PerConnectionLimit < 0 {
+		return 0
+	}
+	if r.PerConnectionLimit > 0 {
+		return r.PerConnectionLimit
+	}
+	return 4
+}
+
+func (r Runner) maxRetries() int {
+	if r.MaxRetries < 0 {
+		return 0
+	}
+	if r.MaxRetries > 0 {
+		return r.MaxRetries
+	}
+	return 3
+}
+
+func (r Runner) retryBaseDelay() time.Duration {
+	if r.RetryBaseDelay > 0 {
+		return r.RetryBaseDelay
+	}
+	return 500 * time.Millisecond
+}
+
+func (r Runner) retryMaxDelay() time.Duration {
+	if r.RetryMaxDelay > 0 {
+		return r.RetryMaxDelay
+	}
+	return 30 * time.Second
+}
+
+func (r Runner) backoffDelay(retryCount int, retryAfter time.Duration) time.Duration {
+	base := r.retryBaseDelay()
+	maxDelay := max(r.retryMaxDelay(), base)
+	shift := min(max(retryCount, 0), 20)
+	delay := base << shift
+	if delay <= 0 || delay > maxDelay {
+		delay = maxDelay
+	}
+	if retryAfter > delay {
+		delay = min(retryAfter, maxDelay)
+	}
+	return delay
+}
+
+func classifyRetryable(err error) (bool, time.Duration) {
+	if err == nil ||
+		errors.Is(err, remote.ErrReauthorization) ||
+		errors.Is(err, application.ErrForbidden) ||
+		errors.Is(err, model.ErrInvalidInput) ||
+		errors.Is(err, model.ErrNotFound) ||
+		errors.Is(err, model.ErrConflict) ||
+		errors.Is(err, ErrStaleJob) ||
+		errors.Is(err, context.Canceled) {
+		return false, 0
+	}
+	var pe *remote.ProviderError
+	if errors.As(err, &pe) && pe.Retryable {
+		return true, pe.RetryAfter
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true, 0
+	}
+	return false, 0
+}
+
 func (r Runner) Start(ctx context.Context) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	workerID := r.workerID()
 	leaseTTL := r.leaseTTL()
 	pollInterval := r.pollInterval()
+	limiter := newConnectionLimiter(r.perConnectionLimit())
 	for range max(r.Workers, 1) {
 		workers.Go(func() {
 			for {
@@ -73,7 +182,7 @@ func (r Runner) Start(ctx context.Context) func() {
 				job, err := r.Repo.ClaimJob(ctx, workerID, leaseTTL)
 				switch {
 				case err == nil:
-					r.run(ctx, job)
+					r.runWithLimiter(ctx, job, limiter)
 					continue
 				case !errors.Is(err, ErrNoJob):
 					log.Printf("claim job: %v", err)
@@ -106,6 +215,10 @@ func (r Runner) Start(ctx context.Context) func() {
 }
 
 func (r Runner) run(ctx context.Context, job Job) {
+	r.runWithLimiter(ctx, job, newConnectionLimiter(r.perConnectionLimit()))
+}
+
+func (r Runner) runWithLimiter(ctx context.Context, job Job, limiter *connectionLimiter) {
 	jobCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{})
@@ -123,27 +236,40 @@ func (r Runner) run(ctx context.Context, job Job) {
 			case <-ticker.C:
 				if err := r.Repo.RenewJob(jobCtx, job, workerID, leaseTTL); err != nil {
 					cancel()
+					return
 				}
 			}
 		}
 	}()
 	guarded := &jobTransport{
-		runner: r, job: job,
-		scales: make(map[model.FitHandle]map[string]float64),
+		runner:    r,
+		job:       job,
+		limiter:   limiter,
+		lastCheck: time.Now(),
+		scales:    make(map[model.FitHandle]map[string]float64),
 	}
 	caller := model.Caller{ProjectID: job.ProjectID, UserID: job.UserID}
 	var outcome JobOutcome
 	if err := r.Repo.RenewJob(jobCtx, job, workerID, leaseTTL); err != nil {
 		outcome.Err = err
-	} else if job.Kind == "train" {
-		outcome.Version, outcome.Err = r.train(jobCtx, job, caller, guarded)
 	} else {
-		outcome.Result, outcome.Err = r.predict(jobCtx, job, caller, guarded)
+		guarded.markChecked()
+		if job.Kind == "train" {
+			outcome.Version, outcome.Err = r.train(jobCtx, job, caller, guarded)
+		} else {
+			outcome.Result, outcome.Err = r.predict(jobCtx, job, caller, guarded)
+		}
 	}
+	jobCancelledByLeaseOrUser := jobCtx.Err() != nil && ctx.Err() == nil
 	cancel()
 	<-done
 	if ctx.Err() != nil {
-		return // reopen durable store on next startup/worker to recover
+		return // shutdown drain: allow lease expiry so another worker reclaims cleanly
+	}
+	if outcome.Err != nil && !jobCancelledByLeaseOrUser {
+		if retryable, retryAfter := classifyRetryable(outcome.Err); retryable && job.RetryCount < r.maxRetries() {
+			outcome.RetryAt = time.Now().Add(r.backoffDelay(job.RetryCount, retryAfter))
+		}
 	}
 	if err := r.Repo.CompleteJob(ctx, job, outcome); err != nil && !errors.Is(err, ErrStaleJob) {
 		log.Printf("finish job %s: %v", job.ID, err)
@@ -197,10 +323,25 @@ func (r Runner) predict(ctx context.Context, job Job, caller model.Caller, trans
 	}
 	ops := execution.DefaultOperations()
 	if input.Level != 0 {
+		var progMu sync.Mutex
+		var lastReport time.Time
+		minGap := min(r.heartbeatInterval(), 500*time.Millisecond)
+		if r.heartbeatInterval() < time.Second {
+			minGap = 0
+		}
 		result, err := resolveEngine(r.Engine).PredictInterval(ctx, version.Manifest, input.Inputs, input.Targets, execution.IntervalOptions{
 			Provider: provider, Operations: ops, ReplicateWorkers: r.ReplicateWorkers,
 			Level: input.Level, Seed: input.Seed,
 			OnReplicate: func(completed int) {
+				if minGap > 0 && completed < job.Total {
+					progMu.Lock()
+					if time.Since(lastReport) < minGap {
+						progMu.Unlock()
+						return
+					}
+					lastReport = time.Now()
+					progMu.Unlock()
+				}
 				_ = r.Repo.RecordProgress(ctx, job, completed, "predict")
 			},
 		})
@@ -217,14 +358,35 @@ func (r Runner) predict(ctx context.Context, job Job, caller model.Caller, trans
 }
 
 type jobTransport struct {
-	runner   Runner
-	job      Job
-	scalesMu sync.Mutex
-	scales   map[model.FitHandle]map[string]float64
+	runner    Runner
+	job       Job
+	limiter   *connectionLimiter
+	checkMu   sync.Mutex
+	lastCheck time.Time
+	scalesMu  sync.Mutex
+	scales    map[model.FitHandle]map[string]float64
+}
+
+func (t *jobTransport) markChecked() {
+	t.checkMu.Lock()
+	t.lastCheck = time.Now()
+	t.checkMu.Unlock()
 }
 
 func (t *jobTransport) check(ctx context.Context) error {
-	return t.runner.Repo.RenewJob(ctx, t.job, t.runner.workerID(), t.runner.leaseTTL())
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	t.checkMu.Lock()
+	defer t.checkMu.Unlock()
+	if time.Since(t.lastCheck) < t.runner.heartbeatInterval() {
+		return nil
+	}
+	if err := t.runner.Repo.RenewJob(ctx, t.job, t.runner.workerID(), t.runner.leaseTTL()); err != nil {
+		return err
+	}
+	t.lastCheck = time.Now()
+	return nil
 }
 
 func (t *jobTransport) Fit(ctx context.Context, caller model.Caller, req model.FitRequest) (model.FitHandle, error) {
@@ -238,7 +400,12 @@ func (t *jobTransport) Fit(ctx context.Context, caller model.Caller, req model.F
 		}
 		return cached, nil
 	}
+	release, err := t.limiter.acquire(ctx, req.Recipe.ConnectionID)
+	if err != nil {
+		return model.FitHandle{}, err
+	}
 	fit, err := t.runner.Transport.Fit(ctx, caller, req)
+	release()
 	if err != nil {
 		return model.FitHandle{}, err
 	}
@@ -259,6 +426,11 @@ func (t *jobTransport) Mean(ctx context.Context, c model.Caller, fit model.FitHa
 	if err := t.check(ctx); err != nil {
 		return data.Batch{}, err
 	}
+	release, err := t.limiter.acquire(ctx, fit.ConnectionID)
+	if err != nil {
+		return data.Batch{}, err
+	}
+	defer release()
 	return t.runner.Transport.Mean(ctx, c, fit, inputs)
 }
 
@@ -266,6 +438,11 @@ func (t *jobTransport) SampleObserved(ctx context.Context, c model.Caller, fit m
 	if err := t.check(ctx); err != nil {
 		return data.Batch{}, err
 	}
+	release, err := t.limiter.acquire(ctx, fit.ConnectionID)
+	if err != nil {
+		return data.Batch{}, err
+	}
+	defer release()
 	return t.runner.Transport.SampleObserved(ctx, c, fit, inputs, seed)
 }
 
@@ -279,7 +456,12 @@ func (t *jobTransport) ResidualScales(ctx context.Context, c model.Caller, fit m
 	if ok {
 		return maps.Clone(cached), nil
 	}
+	release, err := t.limiter.acquire(ctx, fit.ConnectionID)
+	if err != nil {
+		return nil, err
+	}
 	scales, err := t.runner.Transport.ResidualScales(ctx, c, fit)
+	release()
 	if err != nil {
 		return nil, err
 	}

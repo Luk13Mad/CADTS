@@ -474,13 +474,17 @@ func runMigrate(ctx context.Context, args []string, getenv func(string) string) 
 
 func newRunner(repo workbench.WorkerRepository, transport remote.Backend, w config.WorkerConfig) workbench.Runner {
 	return workbench.Runner{
-		Repo:              repo,
-		Transport:         transport,
-		WorkerID:          w.ID,
-		Workers:           w.Concurrency,
-		ReplicateWorkers:  w.ReplicateWorkers,
-		LeaseTTL:          time.Duration(w.LeaseTTLSec) * time.Second,
-		HeartbeatInterval: time.Duration(w.HeartbeatMs) * time.Millisecond,
-		PollInterval:      time.Duration(w.PollIntervalMs) * time.Millisecond,
+		Repo:               repo,
+		Transport:          transport,
+		WorkerID:           w.ID,
+		Workers:            w.Concurrency,
+		ReplicateWorkers:   w.ReplicateWorkers,
+		PerConnectionLimit: w.PerConnectionLimit,
+		MaxRetries:         w.MaxRetries,
+		RetryBaseDelay:     time.Duration(w.RetryBaseDelayMs) * time.Millisecond,
+		RetryMaxDelay:      time.Duration(w.RetryMaxDelayMs) * time.Millisecond,
+		LeaseTTL:           time.Duration(w.LeaseTTLSec) * time.Second,
+		HeartbeatInterval:  time.Duration(w.HeartbeatMs) * time.Millisecond,
+		PollInterval:       time.Duration(w.PollIntervalMs) * time.Millisecond,
 	}
 }

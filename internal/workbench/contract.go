@@ -175,7 +175,7 @@ func VerifyRepositoryContract(t testing.TB, newRepo func(t testing.TB) (APIRepos
 	}
 	var versionIDs []string
 	for idx := range 2 {
-		jv, err := api.CreateTrainJob(ctx, "proj", "creator1", twin.ID, plan, trainInput)
+		jv, err := api.CreateTrainJob(ctx, "proj", "creator1", twin.ID, plan, trainInput, SubmissionOptions{})
 		if err != nil || jv.Status != StatusQueued {
 			t.Fatalf("CreateTrainJob #%d failed: %+v, %v", idx, jv, err)
 		}
@@ -234,8 +234,33 @@ func VerifyRepositoryContract(t testing.TB, newRepo func(t testing.TB) (APIRepos
 		Inputs:    data.Batch{IDs: []string{"s1"}, Columns: []data.Column{{Name: "x", Values: []float64{2}}}},
 		Targets:   []process.PortRef{{Stage: "stage", Port: "y"}},
 	}
-	c1Job, err := api.CreatePredictJob(ctx, "proj", "consumer1", twin.ID, ver, predInput)
+	c1Job, err := api.CreatePredictJob(ctx, "proj", "consumer1", twin.ID, ver, predInput, SubmissionOptions{})
 	if err != nil {
+		t.Fatal(err)
+	}
+	// Duplicate submission with matching IdempotencyKey + digest returns the original job.
+	idempOpts := SubmissionOptions{IdempotencyKey: "pred-k1", RequestDigest: "digest-1"}
+	firstSub, err := api.CreatePredictJob(ctx, "proj", "creator1", twin.ID, ver, predInput, idempOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dupSub, err := api.CreatePredictJob(ctx, "proj", "creator1", twin.ID, ver, predInput, idempOpts)
+	if err != nil || dupSub.ID != firstSub.ID {
+		t.Fatalf("expected idempotent submission to return %q, got %+v err=%v", firstSub.ID, dupSub, err)
+	}
+	// Reusing the same IdempotencyKey with a different digest returns ErrConflict.
+	if _, err := api.CreatePredictJob(ctx, "proj", "creator1", twin.ID, ver, predInput, SubmissionOptions{IdempotencyKey: "pred-k1", RequestDigest: "digest-2"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict on idempotency digest mismatch, got %v", err)
+	}
+	// Same key under a different action (train) is scoped independently and allowed.
+	otherActionSub, err := api.CreateTrainJob(ctx, "proj", "creator1", twin.ID, plan, trainInput, SubmissionOptions{IdempotencyKey: "pred-k1", RequestDigest: "digest-train"})
+	if err != nil || otherActionSub.ID == firstSub.ID {
+		t.Fatalf("expected independent train job for same key across action, got %+v err=%v", otherActionSub, err)
+	}
+	if _, err := api.CancelJob(ctx, "proj", "creator1", firstSub.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.CancelJob(ctx, "proj", "creator1", otherActionSub.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := api.GetJob(ctx, "proj", "consumer2", c1Job.ID); !errors.Is(err, ErrNotFound) {
@@ -273,16 +298,16 @@ func VerifyRepositoryContract(t testing.TB, newRepo func(t testing.TB) (APIRepos
 		t.Fatalf("consumer2 must not read consumer1 completed prediction, got %v", err)
 	}
 
-	// Owner sees all 3 jobs and can paginate both jobs and versions deterministically.
-	page1, err := api.ProjectView(ctx, "proj", "owner1", ProjectQuery{JobsLimit: 2, VersionsLimit: 1})
-	if err != nil || page1.TotalJobs != 3 || len(page1.Jobs) != 2 || page1.NextJobsCursor == "" || page1.TotalVersions != 2 || len(page1.Versions) != 1 || page1.NextVersionsCursor == "" {
+	// Owner sees all 5 jobs and can paginate both jobs and versions deterministically.
+	page1, err := api.ProjectView(ctx, "proj", "owner1", ProjectQuery{JobsLimit: 3, VersionsLimit: 1})
+	if err != nil || page1.TotalJobs != 5 || len(page1.Jobs) != 3 || page1.NextJobsCursor == "" || page1.TotalVersions != 2 || len(page1.Versions) != 1 || page1.NextVersionsCursor == "" {
 		t.Fatalf("unexpected page1: %+v, %v", page1, err)
 	}
 	page2, err := api.ProjectView(ctx, "proj", "owner1", ProjectQuery{
-		JobsLimit: 2, JobsCursor: page1.NextJobsCursor,
+		JobsLimit: 3, JobsCursor: page1.NextJobsCursor,
 		VersionsLimit: 1, VersionsCursor: page1.NextVersionsCursor,
 	})
-	if err != nil || len(page2.Jobs) != 1 || page2.NextJobsCursor != "" || len(page2.Versions) != 1 || page2.NextVersionsCursor != "" {
+	if err != nil || len(page2.Jobs) != 2 || page2.NextJobsCursor != "" || len(page2.Versions) != 1 || page2.NextVersionsCursor != "" {
 		t.Fatalf("unexpected page2: %+v, %v", page2, err)
 	}
 	if page2.Jobs[0].ID == page1.Jobs[0].ID || page2.Jobs[0].ID == page1.Jobs[1].ID {
