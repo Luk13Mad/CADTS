@@ -243,4 +243,6 @@ python3 scripts/workbench_smoke.py train --state /tmp/cadts-smoke.json
 python3 scripts/workbench_smoke.py verify --state /tmp/cadts-smoke.json
 ```
 
+For hosted deployment, operations, rolling migrations, and backup/restore drills, see [docs/operations/README.md](docs/operations/README.md) and [deploy/README.md](deploy/README.md).
+
 The clean-workspace smoke test and browser inspection were part of the MVP delivery (when built with a registered `execution.Engine`). The test reference points are the compiled graph preview, the measured fallback count, published initial and retrained versions, pointwise predictions at intermediate and final ports, and replay after restart. [Setup and example walkthrough](README.md) · [Engine contract](docs/execution/engine-contract.md) · [Smoke test](scripts/workbench_smoke.py)

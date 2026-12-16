@@ -63,6 +63,7 @@ flowchart LR
 | [reference/](reference/README.md) | [internal/reference](../internal/reference) | Built-in catalog, idempotent fit artifact storage, QR-based Gaussian OLS fitting & sampling |
 | [config/](config/README.md) | [internal/config](../internal/config) | Versioned `v1` startup configuration, JSON/env/secret-file loading, alias resolution, and role validation (`local`, `api`, `worker`, `reference-provider`, `migrate`, `import`) |
 | [postgres/](postgres/README.md) | [internal/postgres](../internal/postgres) | Versioned PostgreSQL migrations, `CheckSchema`, transactional `APIRepository` / `WorkerRepository` / `ImportRepository`, and normalized `job_fit_checkpoints` |
+| [operations/](operations/README.md) | [deploy/](../deploy) | Operator runbook for local/hosted runtime, probes & telemetry, fallback provenance, auth waits, rolling migrations, and backup/restore drills |
 | [runtime/](runtime/README.md) | [internal/runtime](../internal/runtime) | Liveness (`/healthz`), bounded dependency readiness (`/readyz`), and termination drain state |
 | [storage/](storage/README.md) | [internal/storage](../internal/storage) | S3-compatible AWS SigV4 `PayloadStore`, `ListablePayloadStore`, and shared `reference.ArtifactStore` with conditional create and SHA-256 verification |
 | [telemetry/](telemetry/README.md) | [internal/telemetry](../internal/telemetry) | Structured JSON `slog` logging, bounded-label Prometheus `/metrics`, and security audit events |
