@@ -1,5 +1,7 @@
 # CADTS Workbench
 
+[![CI](https://github.com/Luk13Mad/CADTS/actions/workflows/ci.yml/badge.svg)](https://github.com/Luk13Mad/CADTS/actions/workflows/ci.yml)
+
 CADTS composes independently fitted statistical models into process twins. The local Angular workbench covers graph authoring, cohort mapping, training, versioned prediction and CSV export.
 
 ## Start the workbench
@@ -16,7 +18,7 @@ Open [the workbench](http://127.0.0.1:8080). The command starts the API and a lo
 
 ## Enterprise Walkthrough
 
-The recording below walks through the full **CADTS Enterprise** workflow running locally with the licensed `execution.Engine` active:
+The recording below walks through the full **CADTS Enterprise** workflow running locally with an `execution.Engine` active:
 
 ![CADTS Enterprise Walkthrough](docs/assets/cadts-walkthrough.gif)
 
@@ -72,3 +74,11 @@ python3 scripts/workbench_smoke.py train --state /tmp/cadts-smoke.json
 # Restart CADTS with the same data directory.
 python3 scripts/workbench_smoke.py verify --state /tmp/cadts-smoke.json
 ```
+
+## Further reading
+
+- [Internal architecture & package map](docs/README.md) · [Architecture & contracts baseline](MVP_REFERENCE.md)
+- [External model provider HTTP contract](docs/remote/provider-contract.md) (bring your own Python/R/Go model server)
+- [Kubernetes deployment & config reference](deploy/README.md) · [Operations & runbook](docs/operations/README.md)
+- [AI agent experiment skill](skills/cadts-experiments/SKILL.md) (alongside runtime `GET /openapi.json` and `GET /llms.txt`)
+- [License](LICENSE)
